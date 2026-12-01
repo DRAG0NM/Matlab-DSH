@@ -1,0 +1,31 @@
+{
+  "name": "dsh-matlab-online",
+  "version": "0.1.0-alpha.0",
+  "description": "Drive your own MATLAB Online session from a DSH agent: run MATLAB, inspect figures, collect results — in your own logged-in browser, without touching credentials.",
+  "keywords": [
+    "dsh",
+    "dsh-bundle",
+    "matlab",
+    "matlab-online",
+    "browser-automation",
+    "cdp"
+  ],
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "check": "node --check src/cdp.mjs"
+  },
+  "files": [
+    "src",
+    "docs"
+  ],
+  "license": "MIT",
+  "author": "Drag0nM",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DRAG0NM/dsh-matlab-online.git"
+  }
+}

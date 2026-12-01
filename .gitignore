@@ -1,0 +1,26 @@
+# Logs
+*.log
+npm-debug.log*
+
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+lib/
+
+# Runtime state
+.edge-profile/
+.dsh-browser/
+site/.plugin-market-cache/
+*.tmp
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local scratch
+scratch/
