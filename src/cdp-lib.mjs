@@ -11,8 +11,17 @@ export async function listTargets(port = 9222) {
 export function pickPage(targets, match = 'matlab.mathworks.com') {
   const pages = targets.filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
   if (!pages.length) throw new Error('no page targets');
-  const matched = pages.filter((t) => (t.url || '').includes(match) || (t.title || '').includes(match));
-  return matched[0] || pages[0];
+  // 同一个站点可能同时开着 IDE 和 "MATLAB Home" 两个标签页，URL 完全一样。
+  // 优先选 IDE（标题为 MATLAB / MATLAB Online …），排除 "MATLAB Home"。
+  const score = (t) => {
+    const title = t.title || '';
+    let s = 0;
+    if (/^MATLAB\b/.test(title)) s += 2;
+    if (/MATLAB\s*Home/i.test(title)) s -= 4;
+    if ((t.url || '').includes(match)) s += 1;
+    return s;
+  };
+  return [...pages].sort((a, b) => score(b) - score(a))[0];
 }
 
 export class Cdp {
