@@ -49,6 +49,9 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--code') out.mode = 'code', out.value = argv[++i];
     else if (a === '--file') out.mode = 'file', out.value = argv[++i];
+    else if (a === '--run') out.mode = 'run', out.value = argv[++i];
+    else if (a === '--cd') out.mode = 'cd', out.value = argv[++i];
+    else if (a === '--raw') out.mode = 'raw', out.value = argv[++i];
     else if (a === '--cwd') out.cwd = argv[++i];
     else if (a === '--timeout') out.timeoutMs = Number(argv[++i]) * 1000;
     else if (a === '--quiet') out.quiet = true;
@@ -78,10 +81,13 @@ async function waitForSentinels(cdp, ctxId, token, timeoutMs) {
     const text = await cdp.eval(READ_WINDOW, ctxId);
     if (typeof text === 'string') last = text;
     if (typeof text === 'string') {
-      const bi = text.lastIndexOf(begin);
       const ei = text.lastIndexOf(end);
-      if (bi >= 0 && ei > bi) {
-        return { status: 'ok', output: text.slice(bi + begin.length, ei).trim() };
+      if (ei >= 0) {
+        // 命令行窗口只保留约 900 字符滚动区，长输出会把开始哨兵挤出窗口，
+        // 因此结束哨兵才是可靠的完成信号；完整输出由 dsh_run 写入 .log 文件。
+        const bi = text.lastIndexOf(begin);
+        const body = bi >= 0 && bi < ei ? text.slice(bi + begin.length, ei) : text.slice(0, ei);
+        return { status: 'ok', output: body.trim() };
       }
     }
     await new Promise((r) => setTimeout(r, 350));
@@ -113,9 +119,47 @@ async function main() {
 
     await focusCommandWindow(cdp, ctx.id);
 
+    // --raw：直接敲一段 ASCII 命令，不上传任何文件。
+    // 用于复位状态（cd / 清理 / 诊断），因为上传目标依赖当前文件夹。
+    if (args.mode === 'raw') {
+      const token = Math.random().toString(36).slice(2, 8);
+      const begin = `<<<DSH:B:${token}>>>`;
+      const end = `<<<DSH:E:${token}>>>`;
+      // 回显里不会出现完整哨兵（拆成片段拼接）
+      const cmd = `clc; fprintf('%s\\n', ['<<<DSH',':B:','${token}','>>>']); ${args.value}; fprintf('\\n%s\\n', ['<<<DSH',':E:','${token}','>>>'])`;
+      await cdp.typeText(cmd);
+      await cdp.press('Enter');
+      const res = await waitForSentinels(cdp, ctx.id, token, args.timeoutMs);
+      if (res.status !== 'ok') {
+        console.error('[mrun] raw 超时；最后输出:\n' + res.output);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(res.output);
+      return;
+    }
+
+
+    // 单独成一个模式的原因：上传目标跟随当前文件夹，如果在同一条命令里先 cd
+    // 再 run，脚本就被传到了旧文件夹，run 必然找不到。
+    if (args.mode === 'cd') {
+      const target = String(args.value).replace(/'/g, "''");
+      await cdp.typeText(`clc; cd('${target}'); fprintf('PWD=<%s>\\n', pwd)`);
+      await cdp.press('Enter');
+      await new Promise((r) => setTimeout(r, 2500));
+      const text = await cdp.eval(READ_WINDOW, ctx.id);
+      const m = /PWD=<([^>]*)>/.exec(String(text || ''));
+      if (!m) throw new Error('cd 失败，命令行输出：' + String(text || '').slice(-300));
+      console.log(m[1]);
+      return;
+    }
+
     // 1) 准备要运行的脚本
     let scriptPath;
-    if (args.mode === 'file') {
+    if (args.mode === 'run') {
+      // 脚本已在 Drive 里，只补传 helper
+      scriptPath = null;
+    } else if (args.mode === 'file') {
       const buf = await readFile(args.value);
       if (!buf.length) throw new Error('empty script: ' + args.value);
       scriptPath = args.value;
@@ -123,12 +167,12 @@ async function main() {
       scriptPath = join(tmpdir(), 'dsh_code_' + Math.random().toString(36).slice(2, 8) + '.m');
       await writeFile(scriptPath, args.value, 'utf8');
     }
-    const scriptName = basename(scriptPath);
+    const scriptName = args.mode === 'run' ? args.value : basename(scriptPath);
 
-    // 2) 一次上传 helper + 脚本
+    // 2) 上传 helper（--run 模式只传 helper，目标脚本已在 Drive 里）
     const helperPath = decodeURIComponent(HELPER.pathname).replace(/^\//, '').replace(/\//g, '\\');
     const files = [helperPath];
-    if (scriptName !== 'dsh_run.m') files.push(scriptPath);
+    if (scriptPath && scriptName !== 'dsh_run.m') files.push(scriptPath);
     await cdp.setFileInput(UPLOAD_INPUT, files, ctx.id);
     await new Promise((r) => setTimeout(r, 2200)); // 等 Drive 落盘
 

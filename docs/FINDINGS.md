@@ -132,10 +132,83 @@ clc; fprintf('<<<DSH:BEGIN:1847>>>\n'); disp(1+1); fprintf('<<<DSH:END:1847>>>\n
 
 → 指导书中的 MATLAB 代码基本可以照原样运行；`rectpuls`、`impulse`、`tf` 均可用，**不需要**改写成 base MATLAB 替代实现。
 
-## 8. 待验证
+## 8. 文件上传与产物下载（2026-12-02 实测补充）
+
+### 上传：`#fileupload` + 文件选择器拦截
+
+IDE 里有两个隐藏的 `<input type=file>`：`#fileupload`（多选）和 `#folderupload`。
+
+跨域 iframe 里的节点**不能**用 `Runtime.evaluate` 拿到的 `objectId` 传给 `DOM.setFileInputFiles`（Chrome 报 `Object id doesn't reference a Node`）。正确做法是拦截文件选择器：
+
+```
+Page.setInterceptFileChooserDialog { enabled: true }
+→ 在 iframe 上下文里 document.querySelector('#fileupload').click()
+→ 等 Page.fileChooserOpened 事件，拿 backendNodeId
+→ DOM.setFileInputFiles { files: [...], backendNodeId }
+```
+
+### 上传落点跟随"当前文件夹"
+
+上传落在 Files 面板当前显示的文件夹，也就是 MATLAB 的 `pwd`。所以**先用 `cd` 切好目录，再上传**；不要在同一条命令里先 `cd` 再 `run`——脚本会被传到旧目录，`run` 必然找不到。
+
+### 同名文件会弹「替换文件」确认框
+
+重复上传同名文件时 MATLAB Online 会弹模态框，**把后续所有键盘输入卡死**（表现为 mrun 超时）。
+
+处理：上传后检测并点击「全部替换」。或者给每次运行用唯一文件名。
+
+### 中文不能"敲"进命令行
+
+用 CDP 逐字符发键盘事件时，非 ASCII 字符（中文）会变成非法字符，MATLAB 报：
+
+> 文本字符无效。请检查不受支持的符号、不可见的字符或非 ASCII 字符的粘贴。
+
+所以：**路径、文件名、命令本身必须是纯 ASCII**；中文只能出现在上传的 `.m` 文件内容里（文件内 UTF-8 完全正常）。
+
+### 命令行窗口只保留约 900 字符
+
+实测 `.commandWindowView.innerText` 长度约 883 字符——**长输出的开始哨兵会被挤出窗口**。因此：
+
+- 完成信号只能用**结束哨兵**（它总在最后）；
+- 完整输出必须由 MATLAB 侧用 `evalc` 捕获后写入 `.log` 文件，再随产物一起下载。
+
+### 脚本里的 `clear` 会清掉调用者变量
+
+`run(script)` 在调用者工作区执行，脚本里的 `clear` 会把封装函数的哨兵变量一起清掉。解决：让脚本跑在一个**独立函数的工作区**里，`clear` 只影响那一层。
+
+### 产物下载：右键 → 下载
+
+`Page.setDownloadBehavior { behavior: 'allow', downloadPath }` 指定本地目录后，在 Files 面板里右键文件 → 「下载」即可。
+
+注意两点：
+1. 右键前必须 `scrollIntoView` 并确认元素落在可视区，否则右键会落在别的元素上；
+2. 如果有 Figure 窗口挡在文件列表上，右键会打到窗口上——先 `close all force`。
+
+## 9. 图形导出（2026-12-02 实测补充）
+
+### 必须显式指定白底
+
+MATLAB Online 默认**深色主题**，`figure('Color','w')` 只改图窗底色，坐标区仍是黑底白字。要拿到报告可用的白底图：
+
+```matlab
+f = figure('Color','w','Units','pixels','Position',[100 100 900 600], 'InvertHardcopy','off');
+f.Theme = 'light';                      % R2025a+，用 try/catch 包住以兼容旧版本
+ax = axes(f);
+set(ax,'Color','w','XColor','k','YColor','k','GridColor',[0.15 0.15 0.15]);
+exportgraphics(f,'x.png','Resolution',200,'BackgroundColor','white');
+```
+
+### 中文字体
+
+MATLAB Online 服务端中文渲染正常，**无缺字**。可以放心用中文标题/坐标轴。
+
+### 云端出图慢
+
+`exportgraphics` 在 MATLAB Online 上每张约 10–30 秒。一个脚本出 8 张图约需 3–5 分钟，**超时不要设小于 10 分钟**。
+
+## 10. 待验证
 
 - [ ] 会话空闲超时后的行为与恢复路径
-- [ ] 图形窗口（figure canvas）的截图质量与导出方式
-- [ ] 从 MATLAB Drive 把文件批量下载回本地的可行路径（`Browser.setDownloadBehavior` + Files 面板）
 - [ ] 英文界面下的状态文案，用于验证"去本地化"方案
-- [ ] 多文件上传（`DOM.setFileInputFiles`）到 MATLAB Drive
+- [ ] 多文件上传与大批量产物的打包下载（已用 zip 单包验证可行）
+
