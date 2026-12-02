@@ -196,6 +196,13 @@ export async function runRemote(options: RunOptions, connection: RunConnection =
   const page = pickPage(await listTargets(port), match);
   const cdp = await new Cdp(page.webSocketDebuggerUrl).open();
   try {
+    // 后台标签页会被浏览器节流，命令行窗口的文本更新可能滞后，
+    // 导致轮询读到的始终是旧快照。激活标签页再操作（失败不影响主流程）。
+    try {
+      await cdp.send('Page.bringToFront');
+    } catch {
+      /* 该命令在某些目标上不可用，忽略 */
+    }
     const contexts = await cdp.collectContexts(800);
     const ctx = findContext(contexts, frame);
     if (!ctx) throw new Error(`no execution context matched frame "${frame}" — is MATLAB Online loaded?`);

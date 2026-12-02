@@ -65,7 +65,11 @@ export function apply(ctx: Context, config: { cdpPort: number; frame: string; ti
           )
         }
         if (outcome.kind === 'ok' || outcome.kind === 'raw-ok') {
-          const body = outcome.output.trim()
+          // 去掉 helper 自己的调试行：它对模型没有信息量，只会污染结果。
+          const lines = outcome.output
+            .split('\n')
+            .filter((line) => !line.startsWith('[dsh_run]'))
+          const body = lines.join('\n').trim()
           return body.length ? body : '(MATLAB 执行完成，没有输出)'
         }
         throw new Error('matlab_run 收到无法处理的执行结果')
