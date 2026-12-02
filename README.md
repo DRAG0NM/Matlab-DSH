@@ -2,22 +2,69 @@
 
 > 让 AI Agent 在你的浏览器里操作 **MATLAB Online** —— 用你自己的登录会话，不碰凭据、不绕访问控制。
 
-**状态：`v0.1.0-alpha` — 仅原型验证阶段。** 目前真正跑通的只有底层的 CDP 驱动（见 `src/cdp/`，TypeScript）与本文档记录的全部协议事实。DSH 插件包本身尚未实现，不建议安装使用。
+**状态：`v0.2.0-alpha`** —— 已可作为 DSH 插件安装，提供 `matlab_run` 单个工具。
+图（figure）回传、本地后端、产物下载等仍在路线图上。
 
 ## 为什么做这个
 
-学生和科研场景里常见的组合是：**有 MATLAB Online 许可，但装不了本地 MATLAB**（几 GB、要激活、共用机房）。而现有 agent 工具链要么只认本地 `matlab -batch`，要么根本没有 MATLAB 支持。
+学生和科研场景里常见的组合是：**有 MATLAB Online 许可，但装不了本地 MATLAB**（几 GB、要激活、共用机房）。
+而 MathWorks 官方的 [MATLAB MCP Server](https://github.com/matlab/matlab-mcp-server) 与
+[Agentic Toolkit](https://github.com/matlab/matlab-agentic-toolkit) **只支持本地 MATLAB**，
+`shareMATLABSession()` 需要一个本机进程；第三方实现（`matlab-mcp-python`、`octave-mcp` 等）也都基于本地可执行文件。
 
-这个项目给 DSH 加一层"MATLAB 执行"能力，后端可切：
+**MATLAB Online 这块是官方空缺**，本项目补的就是它。
 
-| 后端 | 依赖 | 适用 |
+| 后端 | 依赖 | 状态 |
 |---|---|---|
-| `online` | 你自己的 MATLAB Online 会话 + Edge | 没有本地许可，但学校给了 Online 账号 |
-| `local` | 本地 MATLAB 或 Octave | 有本地环境，最稳、可 CI |
+| `online` | 你自己的 MATLAB Online 会话 + Edge | ✅ v0.2 可用 |
+| `local` | 本地 MATLAB / Octave | 路线图 v0.4（官方 MCP Server 已覆盖，届时只做衔接） |
 
-## 已经验证到什么程度
+## 安装（DSH 插件）
 
-在真实的 MATLAB Online R2026b 会话上，用**零依赖**（Node ≥ 22 自带的 `fetch` / `WebSocket`，不装 playwright）完成整条链路：
+前置条件（插件不会替你做这两件事）：
+
+1. 用**独立 profile** 启动一个开了调试端口的 Edge，并手动登录 MATLAB Online：
+
+   ```powershell
+   & "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" `
+     --remote-debugging-port=9222 `
+     --user-data-dir="$env:USERPROFILE\.dsh\edge-matlab" `
+     --disable-extensions `
+     https://matlab.mathworks.com
+   ```
+
+   > Chromium 136 起，默认 profile 不允许开调试端口，所以必须给独立 `--user-data-dir`。
+
+2. 在弹出的窗口里**手动登录** MathWorks 账号，点「打开 MATLAB Online」，等 IDE 出现命令行窗口。
+
+然后安装插件（本目录即为 bundle）：
+
+```text
+DSH → 插件 → 添加插件 → 选择本目录
+```
+
+或由 agent 执行 `plugin_manager` 的 `install_bundle`（target 为本目录绝对路径）。
+
+### 配置
+
+| 配置项 | 默认 | 说明 |
+|---|---|---|
+| `cdpPort` | `9222` | 本机 Edge 的 CDP 调试端口 |
+| `frame` | `matlab-1b` | IDE iframe 的 origin 子串，用于定位执行上下文 |
+| `timeoutSeconds` | `180` | 单次执行默认超时；出图多的脚本要调大 |
+
+### 工具
+
+| 工具 | 作用 |
+|---|---|
+| `matlab_run` | 把 MATLAB 代码送进 MATLAB Online 命令行并返回输出；`timeoutSeconds` 可按次覆盖 |
+
+失败语义：浏览器没起 / 没登录 → 连接错误；执行超时 → 抛出并附上最后一段输出；焦点不在命令行窗口 → 拒绝输入（防污染用户文件）。
+
+## 已验证到什么程度
+
+在真实的 MATLAB Online R2026b 会话上，用**零运行时依赖**（Node ≥ 22 自带的 `fetch` / `WebSocket`，
+不装 playwright）完成整条链路：
 
 | 环节 | 结果 |
 |---|---|
@@ -26,7 +73,10 @@
 | 定位命令行窗口输入区 | ✅ `textarea.keyCapture[aria-label="Command Window"]` |
 | 发送真实键盘输入 | ✅ `disp(1+1)` 正确落键 |
 | 判断执行完成 | ✅ 实时区域 `忙碌提示符` → `就绪提示符` |
-| 读取输出 | ✅ `2` / `CHAIN-OK 42` / `5` 均准确 |
+| 读取输出 | ✅ 短输出、多行输出均准确取回 |
+
+真实用途验证：本项目已在 MATLAB Online 里完整跑完一份《信号与系统的时域分析》实验
+（5 个步骤、24 张图、报告数据），见 `docs/FINDINGS.md` 里的实测记录。
 
 完整的踩坑记录与页面结构事实在 **[docs/FINDINGS.md](docs/FINDINGS.md)** —— 这是本项目最有价值的资产。
 
@@ -35,26 +85,7 @@
 - **[docs/DESIGN.md](docs/DESIGN.md)** — 架构、工具面、错误模型、安全边界、路线图
 - **[docs/FINDINGS.md](docs/FINDINGS.md)** — MATLAB Online 页面结构与 CDP 协议实测事实
 - **[docs/PUBLISHING.md](docs/PUBLISHING.md)** — DSH 插件如何分发、如何被更多人看到（官方索引机制）
-
-## 快速开始（原型，仅开发者）
-
-```powershell
-# 1. 起一个独立 profile 的 Edge，开 CDP 调试端口
-$edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-Start-Process $edge -ArgumentList @(
-  "--remote-debugging-port=9222",
-  "--user-data-dir=$env:USERPROFILE\.dsh\edge-matlab",
-  "https://matlab.mathworks.com"
-)
-# 2. 在弹出的窗口里手动登录 MathWorks，进入 MATLAB Online
-# 3. 安装依赖并构建，然后驱动
-npm install
-npm run build
-node lib/cli/cdp.js frames
-node lib/cli/cdp.js eval --frame matlab-1b "document.title"
-node lib/cli/cdp.js type --guard --frame matlab-1b "disp(1+1)"
-node lib/cli/cdp.js key Enter
-```
+- **[docs/PRIOR-ART.md](docs/PRIOR-ART.md)** — 官方与第三方同类项目调研，以及本项目为何只做 MATLAB Online
 
 ## 安全边界（设计红线，不可协商）
 
@@ -66,7 +97,8 @@ node lib/cli/cdp.js key Enter
 ## 免责声明
 
 本项目**未获 MathWorks 认可**，与 MathWorks 无任何关联。MATLAB 是 The MathWorks, Inc. 的商标。
-许多许可条款禁止对服务进行自动化访问。**使用本项目前，请自行确认你的许可与所在机构规定允许你这样做。** 作者不对任何账号、许可或数据后果负责。
+许多许可条款禁止对服务进行自动化访问。**使用本项目前，请自行确认你的许可与所在机构规定允许你这样做。**
+作者不对任何账号、许可或数据后果负责。
 
 ## 许可证
 

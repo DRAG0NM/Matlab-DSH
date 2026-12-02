@@ -5,15 +5,25 @@
 
 ## [未发布]
 
-### 变更
-- 源码从零散 `.mjs` 迁移到 TypeScript：`src/cdp/`（CDP 客户端 / 帧选择 / 键映射）、`src/matlab/`（执行器 / 下载器 / 文件面板）、`src/cli/`（CLI 入口），`lib/` 为构建产物；运行时仍零依赖
-- 测试改用 Node 内置 `node:test`，覆盖键映射、`pickPage` 打分、哨兵提取
-- MATLAB 端 helper 从 `src/matlab/dsh_run.m` 移到仓库根 `matlab/dsh_run.m`
-
 ### 计划中
-- `v0.2`：DSH bundle 骨架（manifest + `cordis.patch.yml` + locale + 图标）与 `matlab_run` 工具
-- `v0.3`：`matlab_screenshot`、哨兵输出协议、错误模型、启动自检
-- `v0.4`：本地后端（`matlab -batch` / Octave）
+- `v0.3`：`matlab_screenshot`（把 figure 作为图片返回给模型）、错误模型细分、启动自检
+- `v0.4`：本地后端（`matlab -batch` / Octave），Online 降为可选
+- `v0.5`：文件上传/下载与产物收集
+
+## [0.2.0-alpha.0] - 2026-12-02
+
+### 新增
+- **成为可安装的 DSH bundle**：`package.json` 声明 `dsh.bundle.patch`，附 `cordis.patch.yml`、
+  `locale/en.json`、`locale/zh.json`、原创 `icon.svg`
+- **`matlab_run` 工具**：在用户自己已登录的 MATLAB Online 会话里执行代码并返回命令行输出；
+  配置项 `cdpPort` / `frame` / `timeoutSeconds`，用 Schemastery 校验
+- **GitHub Actions CI**：类型检查 → 构建 → 单元测试 → **校验 npm 打包清单**
+  （防住 locale/icon/patch 漏打包这类常见问题）
+
+### 变更
+- 包入口改为 `lib/plugin.js`（插件），库 API 移到子路径 `./api`
+- `peerDependencies` 锁 `@deepseek-ai/cordis@4.1.0` 与 `@deepseek-ai/dsh-tools@0.2.2-rc.5`，
+  `dependencies` 只保留 `@deepseek-ai/schemastery`，其余为 devDependencies 提供类型
 
 ## [0.1.0-alpha] - 2026-12-01
 
@@ -31,4 +41,3 @@
 ### 已知问题
 - 完成判定目前依赖中文界面文案（`就绪提示符`／`忙碌提示符`），英文环境需改用结构特征
 - 超长输出会被命令行窗口截断，需改用落盘回读
-- 尚未实现 DSH 插件包本体

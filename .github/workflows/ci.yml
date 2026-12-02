@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm test
+
+      # bundle 的常见失败是"包里少文件"：locale 或 icon 没进 files、patch 忘带。
+      # 这里把实际打包清单跑出来逐项核对。
+      # --ignore-scripts：lib/ 已在上一步构建好，跳过 prepack 以免它的输出污染 JSON。
+      - name: Verify packed bundle contents
+        run: |
+          npm pack --dry-run --json --ignore-scripts > pack.json
+          node -e '
+          const fs = require("node:fs");
+          const raw = fs.readFileSync("pack.json", "utf8");
+          const info = JSON.parse(raw.slice(raw.indexOf("[")))[0];
+          const have = new Set(info.files.map((f) => f.path));
+          const required = [
+            "lib/plugin.js",
+            "lib/index.js",
+            "cordis.patch.yml",
+            "locale/en.json",
+            "locale/zh.json",
+            "icon.svg",
+            "matlab/dsh_run.m",
+            "README.md",
+            "LICENSE",
+          ];
+          const missing = required.filter((p) => !have.has(p));
+          if (missing.length) {
+            console.error("打包缺少文件:", missing.join(", "));
+            process.exit(1);
+          }
+          console.log("打包校验通过，共", have.size, "个文件");
+          '

@@ -1,10 +1,11 @@
 {
   "name": "dsh-matlab-online",
-  "version": "0.1.0-alpha.0",
-  "description": "Drive your own MATLAB Online session from a DSH agent: run MATLAB, inspect figures, collect results — in your own logged-in browser, without touching credentials.",
+  "version": "0.2.0-alpha.0",
+  "description": "Drive your own MATLAB Online session from a DeepSeek Harness agent: the matlab_run tool runs MATLAB in the browser session you are already signed in to.",
   "keywords": [
     "dsh",
     "dsh-bundle",
+    "deepseek-harness",
     "matlab",
     "matlab-online",
     "browser-automation",
@@ -12,10 +13,24 @@
   ],
   "type": "module",
   "private": true,
-  "main": "lib/index.js",
-  "types": "lib/index.d.ts",
+  "main": "lib/plugin.js",
+  "types": "lib/plugin.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/plugin.d.ts",
+      "default": "./lib/plugin.js"
+    },
+    "./api": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": ">=0.2.2-rc.5"
   },
   "scripts": {
     "build": "tsc",
@@ -26,10 +41,31 @@
   "files": [
     "lib",
     "matlab",
-    "docs"
+    "docs",
+    "locale",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
   ],
-  "dependencies": {},
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.19.0"
+  },
   "devDependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/dsh-attachment": "^0.2.2-rc.5",
+    "@deepseek-ai/dsh-package-manifest": "^0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+    "@deepseek-ai/schemastery": "3.19.0",
     "@types/node": "^24.19.4",
     "typescript": "^5.9.3"
   },

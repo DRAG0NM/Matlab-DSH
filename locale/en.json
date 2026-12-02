@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "MATLAB Online",
+    "description": "Run MATLAB in your own signed-in MATLAB Online session. Adds the matlab_run tool, which sends code to the MATLAB Online command window and returns its output. The plugin connects to a local Edge started with remote debugging; it never reads credentials, never signs in for you, and does not work when the browser or the MATLAB Online session is closed."
+  }
+}
