@@ -198,6 +198,22 @@ set(ax,'Color','w','XColor','k','YColor','k','GridColor',[0.15 0.15 0.15]);
 exportgraphics(f,'x.png','Resolution',200,'BackgroundColor','white');
 ```
 
+**关键教训（踩过一次）**：只在建图函数里设 `figure('Color','w')` 是不够的 ——
+`subplot`/`nexttile` 生成的每个 axes 都独立继承主题，仍会是黑底。
+必须在**导出前**遍历整张图统一处理：
+
+```matlab
+try, fig.Theme = 'light'; catch, end          % 首选：一次性翻主题
+for ax = findall(fig,'Type','axes')'          % 兜底：逐个 axes 设色
+    set(ax,'Color','w','XColor','k','YColor','k','GridColor',[0.15 0.15 0.15]);
+end
+for lg = findall(fig,'Type','legend')'
+    set(lg,'TextColor','k','Color','w');
+end
+```
+
+没有 `Theme` 属性时（旧版本），还要把偏白的 text 颜色改成黑色，否则白字白底。
+
 ### 中文字体
 
 MATLAB Online 服务端中文渲染正常，**无缺字**。可以放心用中文标题/坐标轴。

@@ -74,6 +74,17 @@ async function main() {
       const [selector, ...fileArgs] = rest;
       if (!selector || !fileArgs.length) throw new Error('usage: upload <selector> <absolute file path>...');
       console.log(`set ${await cdp.setFileInput(selector, fileArgs, ctx && ctx.id)} file(s) on ${selector}`);
+    } else if (cmd === 'click') {
+      // click <x> <y> [left|right] [count]
+      const x = Number(rest[0]), y = Number(rest[1]);
+      const button = rest[2] || 'left';
+      const count = Number(rest[3] || 1);
+      for (let c = 1; c <= count; c++) {
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: c });
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: c });
+        await new Promise((r) => setTimeout(r, 90));
+      }
+      console.log(`clicked ${button} x${count} at ${x},${y}`);
     } else if (cmd === 'key') {
       await cdp.press(rest[0]);
       console.log('pressed ' + rest[0]);

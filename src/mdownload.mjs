@@ -61,13 +61,18 @@ try {
   if (!row.inView) throw new Error('滚动后文件行仍不在可视区');
 
   const rx = iframe.x + row.x, ry = iframe.y + row.y;
+  // 先按 Esc 清掉可能残留的菜单：否则右键会被当成"关掉旧菜单"，抓不到新菜单。
+  await cdp.press('Escape');
+  await sleep(200);
   await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: rx, y: ry, button: 'right', clickCount: 1 });
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rx, y: ry, button: 'right', clickCount: 1 });
   await sleep(900);
 
   const item = JSON.parse(await cdp.eval(
     `(() => {
-      const hits = [...document.querySelectorAll('*')]
+      // 菜单项是 <span class="mwTextLine">下载</span>，也可能被包在 div 里；
+      // 取可见、文字恰好为"下载"的最深层元素。
+      const hits = [...document.querySelectorAll('span.mwTextLine,span,div')]
         .filter(e => e.children.length === 0 && e.textContent.trim() === '下载' && e.getClientRects().length);
       if (!hits.length) return JSON.stringify({ found: false });
       const r = hits[hits.length - 1].getBoundingClientRect();

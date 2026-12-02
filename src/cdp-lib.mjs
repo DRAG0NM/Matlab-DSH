@@ -105,9 +105,25 @@ export class Cdp {
   }
 
   async press(key) {
-    const k = KEYS[key];
+    // 支持 "Ctrl+z" / "Shift+Tab" 这类组合键
+    const parts = key.split('+');
+    let modifiers = 0;
+    if (parts.includes('Alt')) modifiers |= 1;
+    if (parts.includes('Ctrl')) modifiers |= 2;
+    if (parts.includes('Meta')) modifiers |= 4;
+    if (parts.includes('Shift')) modifiers |= 8;
+    const name = parts[parts.length - 1];
+    if (modifiers && /^[a-zA-Z]$/.test(name)) {
+      const ch = name.toLowerCase();
+      const vk = ch.toUpperCase().charCodeAt(0);
+      const base = { key: ch, code: 'Key' + ch.toUpperCase(), windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers };
+      await this.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base });
+      await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+      return;
+    }
+    const k = KEYS[name];
     if (!k) throw new Error('unsupported key: ' + key);
-    const base = { key: k.key, code: k.code, windowsVirtualKeyCode: k.vk, nativeVirtualKeyCode: k.vk };
+    const base = { key: k.key, code: k.code, windowsVirtualKeyCode: k.vk, nativeVirtualKeyCode: k.vk, modifiers };
     await this.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base });
     if (k.text) await this.send('Input.dispatchKeyEvent', { type: 'char', ...base, text: k.text, unmodifiedText: k.text });
     await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
