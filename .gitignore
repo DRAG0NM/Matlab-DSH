@@ -9,6 +9,7 @@ node_modules/
 # Build output
 dist/
 lib/
+.test-build/
 
 # Runtime state
 .edge-profile/

@@ -12,16 +12,27 @@
   ],
   "type": "module",
   "private": true,
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "check": "node --check src/cdp.mjs"
+    "build": "tsc",
+    "check": "tsc --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test .test-build/test/*.test.js",
+    "prepack": "npm run build"
   },
   "files": [
-    "src",
+    "lib",
+    "matlab",
     "docs"
   ],
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^5.9.3"
+  },
   "license": "MIT",
   "author": "Drag0nM",
   "repository": {
