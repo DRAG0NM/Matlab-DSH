@@ -93,9 +93,9 @@ fprintf('\n<<<DSH:END:%TOKEN%>>>\n');
 
 | 版本 | 内容 |
 |---|---|
-| `v0.1` | CDP 驱动 + 事实文档（**当前**） |
+| `v0.1` ✅ | CDP 驱动 + 事实文档 |
 | `v0.1.1` | TypeScript 迁移：源码分层为 `src/cdp` + `src/matlab` + `src/cli`，`lib/` 为构建产物，新增 `node:test` 单测 |
-| `v0.2` | DSH bundle 骨架：`package.json` + `cordis.patch.yml` + locale + 图标 + `matlab_run` 单工具 |
+| `v0.2` ✅ | DSH bundle 骨架 + locale + 图标 + `matlab_run` 单工具（已安装验证） |
 | `v0.3` | `matlab_screenshot` + 哨兵输出协议 + 错误模型 + 自检 |
 | `v0.4` | 本地后端（`matlab -batch` / Octave），Online 降为可选 |
 | `v0.5` | 文件上传/下载、产物收集 |
@@ -106,3 +106,4 @@ fprintf('\n<<<DSH:END:%TOKEN%>>>\n');
 - **DSH 宿主内如何拉起 GUI 浏览器**：插件跑在 Electron 主进程，`spawn` 一个 GUI 进程在 Windows 上是否需要特殊处理（实测从 pwsh 启动可正常工作，宿主内待验证）。
 - **同一 profile 的并发**：Playwright/Chrome 的 profile 同一时刻只能被一个实例使用；多 session 并发需要排队或独立 profile。
 - **长时任务**：MATLAB Online 空闲会断连，工具需要"重连并续跑"还是"失败重试"，取决于实测。
+
