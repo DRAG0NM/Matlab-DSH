@@ -184,6 +184,57 @@ export async function focusCommandWindow(cdp: Cdp, ctxId: number): Promise<void>
  *
  * 只负责浏览器侧的动作，不直接 console / process.exit（保持可测试、可复用）。
  */
+/**
+ * 确保命令行是干净的，再输入新命令。
+ *
+ * 为什么需要：上一次调用如果留下未闭合的语句（例如语法错误后停在续行状态），
+ * 下一条命令会被粘在同一行里，MATLAB 报"文本字符无效"，而错误信息看起来
+ * 像是新命令的问题 —— 排查成本很高。
+ *
+ * 判定与中文界面无关：空闲时 textarea 的值是"提示符 + \n"，
+ * 最后一段（换行之后）为空；有残留输入时最后一段非空。
+ */
+async function ensureCleanCommandLine(cdp: Cdp, ctxId: number, attempts = 3): Promise<void> {
+  for (let i = 0; i < attempts; i += 1) {
+    const raw = await cdp.eval(
+      `(() => { const t = [...document.querySelectorAll('textarea.keyCapture')].find(x => x.getAttribute('aria-label') === 'Command Window'); return t ? t.value : null; })()`,
+      ctxId,
+    );
+    if (raw === null || raw === undefined) throw new Error('找不到命令行输入区（MATLAB Online 结构可能已变）');
+    const tail = String(raw).split('\n').pop() ?? '';
+    if (tail.trim() === '') return;
+    // Esc 在 MATLAB 命令行里取消当前输入
+    await cdp.press('Escape');
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error('命令行有残留输入且无法自动清空，请手动在 MATLAB Online 命令行按 Esc 后重试');
+}
+
+const READ_INPUT = `(() => { const t = [...document.querySelectorAll('textarea.keyCapture')].find(x => x.getAttribute('aria-label') === 'Command Window'); return t ? t.value : null; })()`
+
+/**
+ * 输入命令并回读校验。
+ *
+ * 为什么需要：MATLAB Online 刚初始化（或刚从卡死恢复）时，命令行还没开始
+ * 接收键盘事件，逐字符输入会**丢掉头部字符**，结果变成
+ * `code_x.m', 'tok')` 这种残缺命令，MATLAB 报的是"不匹配的 )"，
+ * 看上去像命令写错了，实际是输入没进去。
+ *
+ * 这里输入后回读 textarea，确认完整命中才按回车。
+ */
+async function typeAndVerify(cdp: Cdp, ctxId: number, text: string, attempts = 2): Promise<void> {
+  for (let i = 0; i < attempts; i += 1) {
+    await ensureCleanCommandLine(cdp, ctxId);
+    await cdp.typeText(text);
+    const value = String((await cdp.eval(READ_INPUT, ctxId)) ?? '');
+    if (value.includes(text)) return;
+    // 被截断或污染：清行后重试
+    await cdp.press('Escape')
+    await new Promise((resolve) => setTimeout(resolve, 300))
+  }
+  throw new Error('命令没有完整进入 MATLAB Online 命令行（界面可能仍在初始化），请稍后重试')
+}
+
 export async function runRemote(options: RunOptions, connection: RunConnection = {}): Promise<RunOutcome> {
   const mode = options.mode;
   if (!mode || mode === 'help') throw new Error('runRemote: missing execution mode');
@@ -208,13 +259,14 @@ export async function runRemote(options: RunOptions, connection: RunConnection =
     if (!ctx) throw new Error(`no execution context matched frame "${frame}" — is MATLAB Online loaded?`);
 
     await focusCommandWindow(cdp, ctx.id);
+    await ensureCleanCommandLine(cdp, ctx.id);
 
     // --raw：直接敲一段 ASCII 命令，不上传任何文件。
     // 用于复位状态（cd / 清理 / 诊断），因为上传目标依赖当前文件夹。
     if (mode === 'raw') {
       const token = randomToken();
       const cmd = buildRawCommand(token, value);
-      await cdp.typeText(cmd);
+      await typeAndVerify(cdp, ctx.id, cmd);
       await cdp.press('Enter');
       const res = await waitForSentinels(cdp, ctx.id, token, options.timeoutMs);
       if (res.status !== 'ok') return { kind: 'raw-timeout', output: res.output };
@@ -225,7 +277,7 @@ export async function runRemote(options: RunOptions, connection: RunConnection =
     // 再 run，脚本就被传到了旧文件夹，run 必然找不到。
     if (mode === 'cd') {
       const target = value.replace(/'/g, "''");
-      await cdp.typeText(`clc; cd('${target}'); fprintf('PWD=<%s>\\n', pwd)`);
+      await typeAndVerify(cdp, ctx.id, `clc; cd('${target}'); fprintf('PWD=<%s>\\n', pwd)`);
       await cdp.press('Enter');
       await sleep(2500);
       const text = await cdp.eval(READ_WINDOW, ctx.id);
@@ -269,14 +321,15 @@ export async function runRemote(options: RunOptions, connection: RunConnection =
     })()`, ctx.id);
     if (replaced === 'clicked') await sleep(1200);
 
-    // 3) 重新聚焦（文件选择器可能抢焦点）
+    // 3) 重新聚焦（文件选择器可能抢焦点）并确认命令行干净
     await focusCommandWindow(cdp, ctx.id);
+    await ensureCleanCommandLine(cdp, ctx.id);
 
     // 4) 提交短命令
     const token = randomToken();
     const prefix = options.cwd ? `cd(${JSON.stringify(options.cwd)}); ` : '';
     const command = `clc; ${prefix}dsh_run('${scriptName}', '${token}')`;
-    await cdp.typeText(command);
+    await typeAndVerify(cdp, ctx.id, command);
     await cdp.press('Enter');
 
     // 5) 等哨兵
@@ -287,3 +340,4 @@ export async function runRemote(options: RunOptions, connection: RunConnection =
     cdp.close();
   }
 }
+

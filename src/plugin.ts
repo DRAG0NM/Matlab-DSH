@@ -66,9 +66,19 @@ export function apply(ctx: Context, config: { cdpPort: number; frame: string; ti
         }
         if (outcome.kind === 'ok' || outcome.kind === 'raw-ok') {
           // 去掉 helper 自己的调试行：它对模型没有信息量，只会污染结果。
+          // 另外抹掉 MATLAB Online 客户端在错误文案里插入的本地化噪音
+          // （"link 文件: x.m 行: 2 列: 8 out of link" 这种），只留可读信息。
           const lines = outcome.output
             .split('\n')
             .filter((line) => !line.startsWith('[dsh_run]'))
+            .map((line) =>
+              line
+                .replace(/link\s+文件:\s*/g, '文件 ')
+                .replace(/\s*out of link\s*/g, ' ')
+                .replace(/出错 link\s+(\S+)\s+out of link\s*/g, '出错 $1 ')
+                .replace(/\s{2,}/g, ' ')
+                .trimEnd(),
+            )
           const body = lines.join('\n').trim()
           return body.length ? body : '(MATLAB 执行完成，没有输出)'
         }
