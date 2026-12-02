@@ -94,6 +94,7 @@ fprintf('\n<<<DSH:END:%TOKEN%>>>\n');
 | 版本 | 内容 |
 |---|---|
 | `v0.1` | CDP 驱动 + 事实文档（**当前**） |
+| `v0.1.1` | TypeScript 迁移：源码分层为 `src/cdp` + `src/matlab` + `src/cli`，`lib/` 为构建产物，新增 `node:test` 单测 |
 | `v0.2` | DSH bundle 骨架：`package.json` + `cordis.patch.yml` + locale + 图标 + `matlab_run` 单工具 |
 | `v0.3` | `matlab_screenshot` + 哨兵输出协议 + 错误模型 + 自检 |
 | `v0.4` | 本地后端（`matlab -batch` / Octave），Online 降为可选 |

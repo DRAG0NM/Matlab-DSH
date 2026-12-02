@@ -2,7 +2,7 @@
 
 > 让 AI Agent 在你的浏览器里操作 **MATLAB Online** —— 用你自己的登录会话，不碰凭据、不绕访问控制。
 
-**状态：`v0.1.0-alpha` — 仅原型验证阶段。** 目前真正跑通的只有底层的 CDP 驱动（见 `src/cdp.mjs`）与本文档记录的全部协议事实。DSH 插件包本身尚未实现，不建议安装使用。
+**状态：`v0.1.0-alpha` — 仅原型验证阶段。** 目前真正跑通的只有底层的 CDP 驱动（见 `src/cdp/`，TypeScript）与本文档记录的全部协议事实。DSH 插件包本身尚未实现，不建议安装使用。
 
 ## 为什么做这个
 
@@ -47,12 +47,13 @@ Start-Process $edge -ArgumentList @(
   "https://matlab.mathworks.com"
 )
 # 2. 在弹出的窗口里手动登录 MathWorks，进入 MATLAB Online
-# 3. 驱动
-cd src
-node cdp.mjs frames
-node cdp.mjs eval --frame matlab-1b "document.title"
-node cdp.mjs type --guard --frame matlab-1b "disp(1+1)"
-node cdp.mjs key Enter
+# 3. 安装依赖并构建，然后驱动
+npm install
+npm run build
+node lib/cli/cdp.js frames
+node lib/cli/cdp.js eval --frame matlab-1b "document.title"
+node lib/cli/cdp.js type --guard --frame matlab-1b "disp(1+1)"
+node lib/cli/cdp.js key Enter
 ```
 
 ## 安全边界（设计红线，不可协商）

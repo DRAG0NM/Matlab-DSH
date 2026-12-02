@@ -5,6 +5,11 @@
 
 ## [未发布]
 
+### 变更
+- 源码从零散 `.mjs` 迁移到 TypeScript：`src/cdp/`（CDP 客户端 / 帧选择 / 键映射）、`src/matlab/`（执行器 / 下载器 / 文件面板）、`src/cli/`（CLI 入口），`lib/` 为构建产物；运行时仍零依赖
+- 测试改用 Node 内置 `node:test`，覆盖键映射、`pickPage` 打分、哨兵提取
+- MATLAB 端 helper 从 `src/matlab/dsh_run.m` 移到仓库根 `matlab/dsh_run.m`
+
 ### 计划中
 - `v0.2`：DSH bundle 骨架（manifest + `cordis.patch.yml` + locale + 图标）与 `matlab_run` 工具
 - `v0.3`：`matlab_screenshot`、哨兵输出协议、错误模型、启动自检
