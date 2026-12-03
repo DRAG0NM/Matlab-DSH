@@ -46,7 +46,7 @@
 | `matlab_screenshot` | `figure?` | PNG 文件路径 + 图片块（模型支持图像时） | ✅ v0.3 |
 | `matlab_read_file` | `path`, `timeoutSeconds?` | 文本内联 + 本地保存路径（二进制只给路径） | ✅ v0.5 阶段一 |
 | `matlab_session_status` | `deep?` | 状态 / 构建哈希 / 结构检查 / 可选 pwd+版本+工具箱 | ✅ v0.3 |
-| `matlab_upload_and_run` | 本地文件路径列表、`main` | 上传后的执行输出 + 产物清单 | 路线图 v0.5 阶段二 |
+| `matlab_upload_and_run` | `main`（本地 `.m`）, `files?`, `cwd?` | 上传后的执行输出（脚本在上传目录里跑） | ✅ v0.5 阶段二 |
 
 设计原则：**执行类工具一次调用返回完整可判断的结果**，不要让模型用 4-5 次调用拼一次执行
 （当前原型的往返成本就是教训）。
@@ -135,7 +135,8 @@ Files 面板下载不可靠（见 FINDINGS §12），改用命令行窗口当数
 | `v0.2` ✅ | DSH bundle 骨架 + locale + 图标 + `matlab_run` 单工具（已安装验证） |
 | `v0.3` ✅ | `matlab_screenshot`（canvas 截图回传）+ `matlab_session_status` 自检 + 错误模型 + 输出截断提示（实测通过） |
 | `v0.4` | 本地后端（`matlab -batch` / Octave），Online 降为可选 |
-| `v0.5` | 产物收集：`matlab_read_file`（✅ 阶段一，分块回读 + 校验和）；`matlab_upload_and_run`（进行中） |
+| `v0.5` ✅ | 产物收集：`matlab_read_file`（分块回读 + 校验和）、`matlab_upload_and_run`（上传脚本与数据后运行） |
+| `v0.4` | 本地后端（`matlab -batch` / Octave），Online 降为可选（尚未开始） |
 | `v1.0` | 双语文档、详情页、索引条目、CI 发布 |
 
 ## 未决问题

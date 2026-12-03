@@ -12,7 +12,8 @@
  * 刻意不在这里做浏览器生命周期管理：会话必须由用户自己打开并登录，
  * 插件只连接本机已经在跑的调试端口，不接触任何凭据。
  */
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import { basename } from 'node:path';
 
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
@@ -134,6 +135,33 @@ function imageBlocks(images: readonly AttachedImage[]): ContentBlock[] {
   }));
 }
 
+/** 把一次执行结果翻译成模型可读文本（超时/缺 helper/截断都在这里统一处理）。 */
+function formatRunOutcome(outcome: Awaited<ReturnType<typeof runRemote>>, timeoutMs: number): string {
+  if (outcome.kind === 'timeout' || outcome.kind === 'raw-timeout') {
+    // helper 没上传成功时命令行不会打印结束哨兵，只能等到超时；
+    // 这时「刷新页面」才是真正能解决问题的建议。
+    if (outcome.kind === 'timeout' && looksLikeMissingHelper(outcome.output)) {
+      throw new MatlabError(
+        'upload-failed',
+        '上传的 helper 没有被 MATLAB 找到（报 dsh_run 无法识别）。',
+        '刷新 MATLAB Online 页面并重新进入 IDE 后重试：上传目标目录可能已经失效。',
+      )
+    }
+    throw timeoutError(timeoutMs, outcome.output)
+  }
+  if (outcome.kind === 'ok' || outcome.kind === 'raw-ok') {
+    const body = sanitizeOutput(outcome.output);
+    let text = body.length ? body : '(MATLAB 执行完成，没有输出)';
+    // 命令行窗口只保留约 900 字符滚动区：完整输出比取回的正文长时明确提示。
+    if (outcome.kind === 'ok' && outcome.fullChars !== null && outcome.fullChars > text.length + 120) {
+      const logHint = outcome.logName ? `，完整输出已写入 MATLAB Drive 的 ${outcome.logName}` : '';
+      text += `\n\n（输出已截断：本次只取回命令行窗口末尾 ${text.length} 字符，完整输出 ${outcome.fullChars} 字符${logHint}。）`;
+    }
+    return text;
+  }
+  throw new MatlabError('unknown', '收到无法处理的执行结果', '重试一次；仍失败请报告。')
+}
+
 export function apply(ctx: Context, config: ToolConfig) {
   const connection = { port: config.cdpPort, frame: config.frame };
 
@@ -169,33 +197,93 @@ export function apply(ctx: Context, config: ToolConfig) {
         } catch (error) {
           throw new Error(formatError(error));
         }
-        if (outcome.kind === 'timeout' || outcome.kind === 'raw-timeout') {
-          // helper 没上传成功时命令行不会打印结束哨兵，只能等到超时；
-          // 这时「刷新页面」才是真正能解决问题的建议。
-          if (outcome.kind === 'timeout' && looksLikeMissingHelper(outcome.output)) {
-            throw new Error(
-              formatError(
-                new MatlabError(
-                  'upload-failed',
-                  '上传的 helper 没有被 MATLAB 找到（报 dsh_run 无法识别）。',
-                  '刷新 MATLAB Online 页面并重新进入 IDE 后重试：上传目标目录可能已经失效。',
-                ),
+        return formatRunOutcome(outcome, timeoutMs);
+      },
+    }),
+  )
+
+  ctx.tools.register(
+    defineTool({
+      name: 'matlab_upload_and_run',
+      description:
+        'Upload local files to the user\'s MATLAB Online session and run one of them as a MATLAB script. Use this when ' +
+        'the code already lives in .m files on the local machine, or when a script needs companion data files: all ' +
+        'listed files are uploaded together and the script runs with its own folder as the working directory, so ' +
+        'relative paths in the script find the uploaded data. Returns the command-window output like matlab_run.',
+      parameters: {
+        main: {
+          type: 'string' as const,
+          required: true as const,
+          description: 'Absolute local path of the .m script to upload and run. The file name must be plain ASCII (it is typed into the command window).',
+        },
+        files: {
+          type: 'array' as const,
+          description: 'Additional local files to upload alongside the script (data files, helper functions).',
+          items: { type: 'string' as const },
+        },
+        cwd: {
+          type: 'string' as const,
+          description: 'MATLAB folder to run in instead of the uploaded folder (ASCII path).',
+        },
+        timeoutSeconds: {
+          type: 'number' as const,
+          description: 'Overrides the configured timeout for this call.',
+        },
+      },
+      output: textOutput,
+      async execute(args) {
+        const mainPath = args.main
+        const mainName = basename(mainPath)
+        try {
+          await stat(mainPath)
+        } catch {
+          throw new Error(
+            formatError(new MatlabError('upload-failed', `本地脚本不存在或不可读：${mainPath}`, '检查路径后重试。')),
+          )
+        }
+        if (!mainName.toLowerCase().endsWith('.m')) {
+          throw new Error(
+            formatError(new MatlabError('upload-failed', `main 必须是 .m 脚本：${mainName}`, '传一个本地 .m 文件路径。')),
+          )
+        }
+        if (!/^[\x20-\x7e]+$/.test(mainName)) {
+          throw new Error(
+            formatError(
+              new MatlabError(
+                'upload-failed',
+                `脚本文件名必须纯 ASCII（命令行走键盘逐字符输入）：${mainName}`,
+                '把本地脚本改成 ASCII 文件名后重试。',
               ),
+            ),
+          )
+        }
+        for (const file of args.files ?? []) {
+          try {
+            await stat(file)
+          } catch {
+            throw new Error(
+              formatError(new MatlabError('upload-failed', `要上传的文件不存在：${file}`, '检查路径后重试。')),
             )
           }
-          throw new Error(formatError(timeoutError(timeoutMs, outcome.output)));
         }
-        if (outcome.kind === 'ok' || outcome.kind === 'raw-ok') {
-          const body = sanitizeOutput(outcome.output);
-          let text = body.length ? body : '(MATLAB 执行完成，没有输出)';
-          // 命令行窗口只保留约 900 字符滚动区：完整输出比取回的正文长时明确提示。
-          if (outcome.kind === 'ok' && outcome.fullChars !== null && outcome.fullChars > text.length + 120) {
-            const logHint = outcome.logName ? `，完整输出已写入 MATLAB Drive 的 ${outcome.logName}` : '';
-            text += `\n\n（输出已截断：本次只取回命令行窗口末尾 ${text.length} 字符，完整输出 ${outcome.fullChars} 字符${logHint}。）`;
-          }
-          return text;
+        const timeoutMs = Math.max(5, args.timeoutSeconds ?? config.timeoutSeconds) * 1000
+        let outcome: Awaited<ReturnType<typeof runRemote>>;
+        try {
+          outcome = await runRemote(
+            {
+              mode: 'file',
+              value: mainPath,
+              uploadFiles: args.files ?? [],
+              timeoutMs,
+              cwd: args.cwd ?? null,
+              quiet: true,
+            },
+            connection,
+          );
+        } catch (error) {
+          throw new Error(formatError(error));
         }
-        throw new Error('matlab_run 收到无法处理的执行结果');
+        return formatRunOutcome(outcome, timeoutMs);
       },
     }),
   )

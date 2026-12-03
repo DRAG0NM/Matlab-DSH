@@ -290,6 +290,21 @@ document.getElementById(paneId).querySelector('canvas').toDataURL('image/png')
 5. `toDataURL` 在 WebGL canvas 上可能受 `preserveDrawingBuffer` 影响，需检查返回
    是否为空/过短，失败时短暂重试（本次实测可正常导出）。
 
+### 图窗渲染表面缺失（客户端故障，实测复现）
+
+页面**长时间不可见**（被其他窗口遮挡 / 后台节流）期间由 MATLAB 创建的图窗，
+客户端可能根本没有为它们初始化 `<canvas>`：面板 `.figureContentPane` 存在，但
+`pane.querySelector('canvas')` 为 `null`，此时：
+
+- 点击图窗标签页、`window.dispatchEvent(new Event('resize'))`、`figure(n)` 重新激活
+  **都不能**让 canvas 重新创建（实测三种手段都无效）；
+- 该状态下 `drawnow` 等渲染相关调用可能让命令行长时间停在「忙碌提示符」；
+- **恢复方式：刷新/重开 MATLAB Online 页面**。实测重开浏览器并重新进入 IDE 后，
+  MATLAB 会话、workspace 变量和全部图窗都还在，三个图窗的 canvas 全部重新创建，
+  截图恢复正常。所以报错提示用户刷新页面是安全建议（图窗不会丢）。
+
+判断方法：`LIST_PANES` 里面板是否 `hasCanvas`；没有就提示刷新页面。
+
 ## 12. Files 面板与上传落点会漂移（2026-12-03 实测，v0.5 前必须重做）
 
 这是本日踩到的最深的坑，先记事实：
@@ -351,6 +366,14 @@ Files 面板下载不可靠（§12），但又必须把 MATLAB Drive 里的产�
    Node 侧同样取模后再比较，避免大文件溢出。
 5. 远程路径含中文时**无法逐字符输入**（§8），工具层直接给出「先 copyfile 成 ASCII 名」
    的可行动错误。
+
+### 上传脚本的运行目录（runDir）
+
+`matlab_upload_and_run` 把脚本与数据文件一起上传，但上传落点（Files 面板目录）可能
+不是 `pwd`。若脚本用相对路径读数据文件，在 `pwd` 里会失败。解决方案是在 helper 里
+**运行期间临时 `cd` 到上传目录**（`dsh_run(fname, tok, runDir)`，用 `finally` 恢复
+原目录）：实测 `demo_main.m` 用 `readmatrix('demo_data.csv')` 能读到同批上传的数据，
+且用户会话的 `pwd` 在运行后保持不变。脚本本身按「递归检索 + 最新 mtime」定位。
 
 ## 14. 待验证
 

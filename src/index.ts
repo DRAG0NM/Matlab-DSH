@@ -64,8 +64,10 @@ export {
 export type { ServerProbe, SessionState, SessionStatus } from './matlab/status.js';
 
 export {
+  UPLOAD_MISS_MARKER,
   buildRawCommand,
   buildSearchRunCommand,
+  buildUploadRunCommand,
   ensureCleanCommandLine,
   extractSentinelOutput,
   focusCommandWindow,

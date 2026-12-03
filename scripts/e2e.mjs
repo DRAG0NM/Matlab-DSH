@@ -38,6 +38,7 @@ console.log(`registered tools: ${[...tools.keys()].join(', ')}`)
 const [toolName = 'run', ...rest] = process.argv.slice(2)
 const TOOL_NAMES = {
   run: 'matlab_run',
+  upload: 'matlab_upload_and_run',
   status: 'matlab_session_status',
   screenshot: 'matlab_screenshot',
   read: 'matlab_read_file',
@@ -57,7 +58,9 @@ try {
   else if (toolName === 'status') args = { deep: rest.includes('--deep') }
   else if (toolName === 'screenshot') args = rest[0] ? { figure: Number(rest[0]) } : {}
   else if (toolName === 'read') args = rest[1] ? { path: rest[0], timeoutSeconds: Number(rest[1]) } : { path: rest[0] }
-  else {
+  else if (toolName === 'upload') {
+    args = rest.length > 1 ? { main: rest[0], files: rest.slice(1) } : { main: rest[0] }
+  } else {
     console.error(`不支持的验收目标：${toolName}`)
     process.exit(2)
   }

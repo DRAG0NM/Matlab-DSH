@@ -1,6 +1,6 @@
 {
   "name": "dsh-matlab-online",
-  "version": "0.3.1-alpha.0",
+  "version": "0.4.0-alpha.0",
   "description": "Drive your own MATLAB Online session from a DeepSeek Harness agent: the matlab_run tool runs MATLAB in the browser session you are already signed in to.",
   "keywords": [
     "dsh",

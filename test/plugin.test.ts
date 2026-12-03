@@ -7,6 +7,7 @@ interface Registered {
   name: string;
   description: string;
   parameters: { properties?: Record<string, unknown> };
+  execute: (args: unknown, exec: unknown) => Promise<unknown>;
   output: {
     render: (args: unknown, value: unknown) => Array<{ type: string; text?: string }>;
   };
@@ -45,13 +46,14 @@ test('Config：默认值与文档一致', () => {
   assert.equal(Config({ cdpPort: 9333 }).cdpPort, 9333);
 });
 
-test('apply()：注册四个工具，名称稳定', () => {
+test('apply()：注册五个工具，名称稳定', () => {
   const tools = registerTools();
   assert.deepEqual([...tools.keys()].sort(), [
     'matlab_read_file',
     'matlab_run',
     'matlab_screenshot',
     'matlab_session_status',
+    'matlab_upload_and_run',
   ]);
 });
 
@@ -83,6 +85,17 @@ test('matlab_session_status：渲染不依赖界面的结构描述', () => {
   assert.equal(blocks[0].type, 'text');
   assert.match(blocks[0].text ?? '', /状态：就绪/);
   assert.match(blocks[0].text ?? '', /R427387d161（已验证）/);
+});
+
+test('matlab_upload_and_run：参数、渲染与本地校验错误', async () => {
+  const tool = registerTools().get('matlab_upload_and_run');
+  assert.ok(tool);
+  assert.deepEqual(paramKeys(tool), ['cwd', 'files', 'main', 'timeoutSeconds']);
+  assert.deepEqual(tool.output.render({ main: 'demo.m' }, 'SUM=10'), [{ type: 'text', text: 'SUM=10' }]);
+
+  // 本地校验在连浏览器之前完成，因此可以离线测试错误路径。
+  await assert.rejects(() => tool.execute({ main: 'no-such-script.m' }, {}), /\[upload-failed\].*本地脚本不存在/);
+  await assert.rejects(() => tool.execute({ main: 'README.md' }, {}), /\[upload-failed\].*必须是 \.m 脚本/);
 });
 
 test('matlab_read_file：参数与「路径 + 内容」渲染', () => {

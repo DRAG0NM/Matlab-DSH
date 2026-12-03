@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  UPLOAD_MISS_MARKER,
   buildRawCommand,
   buildSearchRunCommand,
+  buildUploadRunCommand,
   extractSentinelOutput,
   looksLikeMissingHelper,
   looksLikeMissingUpload,
@@ -103,4 +105,20 @@ test('looksLikeMissingHelper：识别 helper 未上传成功的报错', () => {
   assert.equal(looksLikeMissingHelper("Undefined function 'dsh_run'"), true);
   assert.equal(looksLikeMissingHelper('ans = 2'), false);
   assert.equal(looksLikeMissingHelper("无法识别变量 'x'"), false, '必须提到 helper 名');
+});
+
+test('buildUploadRunCommand：检索最新副本 → 临时 cd 到脚本目录运行', () => {
+  const command = buildUploadRunCommand('demo.m', 'tok9', null);
+  assert.ok(command.startsWith('clc; '));
+  assert.ok(command.includes("dir('**/demo.m')"), '递归检索上传后的脚本');
+  assert.ok(command.includes('isempty(f)'), '找不到时要走 miss 分支');
+  assert.ok(command.includes(`fprintf('${UPLOAD_MISS_MARKER}`), '打印可识别的 miss 标记');
+  assert.ok(command.includes("max([f.datenum])"), '按最新 mtime 选副本');
+  assert.ok(command.includes("dsh_run(fullfile(f(i).folder, 'demo.m'), 'tok9', f(i).folder)"), '默认以脚本目录为运行目录');
+  assert.ok(!command.includes('<<<DSH:E:tok9>>>'), '结束哨兵必须由碎片拼接，回显里不出现完整哨兵');
+});
+
+test('buildUploadRunCommand：cwd 覆盖运行目录并转义单引号', () => {
+  const command = buildUploadRunCommand('demo.m', 'tok9', "/MATLAB Drive/it's");
+  assert.ok(command.includes(`dsh_run(fullfile(f(i).folder, 'demo.m'), 'tok9', '/MATLAB Drive/it''s')`));
 });

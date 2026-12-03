@@ -51,6 +51,8 @@ export interface RunOptions {
   timeoutMs: number;
   cwd: string | null;
   quiet: boolean;
+  /** 额外要上传的本地文件（与主脚本一起落到 MATLAB Online 的当前上传目录）。 */
+  uploadFiles?: readonly string[];
 }
 
 /** 执行结果；CLI 负责把它翻译成 stdout / stderr / 退出码。 */
@@ -180,6 +182,38 @@ export function buildSearchRunCommand(scriptName: string, token: string): string
 export function looksLikeMissingHelper(output: string): boolean {
   if (!output.includes('dsh_run')) return false;
   return /无法识别|未定义函数或变量|is not recognized|undefined function|is not defined/i.test(output);
+}
+
+/**
+ * 上传模式下驱动器写在命令行窗口里的「脚本没找到」标记。
+ *
+ * 上传落点跟随 Files 面板目录，可能和 pwd 漂移；文件模式下命令会先递归检索
+ * 脚本，找不到就打印这个标记并补一个结束哨兵，避免驱动器干等超时。
+ */
+export const UPLOAD_MISS_MARKER = 'DSH-UPLOAD-MISS';
+
+/**
+ * 构造「上传后按名运行」的命令：递归找最新副本、临时 cd 到脚本目录再运行。
+ *
+ * 用 mtime 选最新副本，是因为同名脚本可能在多个文件夹里存在旧副本；
+ * 临时 cd 是为了让脚本用相对路径访问同目录的数据文件（运行后自动恢复 pwd）。
+ */
+export function buildUploadRunCommand(scriptName: string, token: string, cwd?: string | null): string {
+  const escaped = scriptName.replace(/'/g, "''");
+  const endMark = `['<<<DSH',':E:','${token}','>>>']`;
+  const runDir = cwd ? `'${cwd.replace(/'/g, "''")}'` : 'f(i).folder';
+  return [
+    'clc',
+    `f = dir('**/${escaped}')`,
+    'if isempty(f)',
+    `fprintf('${UPLOAD_MISS_MARKER}\\n')`,
+    `fprintf('%s\\n', ${endMark})`,
+    'else',
+    '[~, i] = max([f.datenum])',
+    `addpath(f(i).folder, '-begin')`,
+    `dsh_run(fullfile(f(i).folder, '${escaped}'), '${token}', ${runDir})`,
+    'end',
+  ].join('; ');
 }
 
 /** 轮询命令行窗口，等结束哨兵出现（超时返回窗口末尾一段文本）。 */
@@ -369,8 +403,12 @@ export async function runRemote(
     // helper 的绝对路径：源码在 src/matlab/run.ts、产物在 lib/matlab/run.js，
     // 两者相对仓库根都相差两级目录，所以同一个相对路径在两种布局下都成立。
     const helperPath = fileURLToPath(new URL('../../matlab/dsh_run.m', import.meta.url));
-    const files = [helperPath];
-    if (scriptPath && scriptName !== 'dsh_run.m') files.push(scriptPath);
+    const uploadList = [
+      helperPath,
+      ...(options.uploadFiles ?? []),
+      ...(scriptPath ? [scriptPath] : []),
+    ];
+    const files = [...new Set(uploadList)];
     await cdp.setFileInput(UPLOAD_INPUT, files, ctx.id);
     await sleep(2200); // 等 Drive 落盘
 
@@ -391,16 +429,26 @@ export async function runRemote(
 
     // 4) 提交短命令
     const token = randomToken();
-    const prefix = options.cwd ? `cd(${JSON.stringify(options.cwd)}); ` : '';
-    const command = `clc; ${prefix}dsh_run('${scriptName}', '${token}')`;
+    const command =
+      mode === 'file'
+        ? buildUploadRunCommand(scriptName, token, options.cwd)
+        : `clc; ${options.cwd ? `cd(${JSON.stringify(options.cwd)}); ` : ''}dsh_run('${scriptName}', '${token}')`;
     await typeAndVerify(cdp, ctx.id, command);
     await cdp.press('Enter');
 
     // 5) 等哨兵
     const result = await waitForSentinels(cdp, ctx.id, token, options.timeoutMs);
     if (result.status === 'ok') {
+      // 文件模式自带检索：找不到脚本时命令会打印标记 + 结束哨兵，直接给出可行动错误。
+      if (mode === 'file' && result.output.includes(UPLOAD_MISS_MARKER)) {
+        throw new MatlabError(
+          'upload-failed',
+          `上传的脚本没有出现在 MATLAB 能找到的位置：${scriptName}`,
+          '刷新 MATLAB Online 页面并重新进入 IDE 后重试。',
+        );
+      }
       // 上传落点与 pwd 漂移时脚本会「未找到」：用检索方式自愈一次。
-      if (looksLikeMissingUpload(result.output, scriptName)) {
+      if (mode !== 'file' && looksLikeMissingUpload(result.output, scriptName)) {
         const retryToken = randomToken();
         await focusCommandWindow(cdp, ctx.id);
         await typeAndVerify(cdp, ctx.id, buildSearchRunCommand(scriptName, retryToken));
