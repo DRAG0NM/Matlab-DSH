@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "MATLAB Online",
-    "description": "在你自己已登录的 MATLAB Online 会话里运行 MATLAB。提供 matlab_run 工具：把代码送进 MATLAB Online 的命令行窗口并取回输出。插件只连接本机开启了远程调试的 Edge，不读取任何凭据、不代替你登录；浏览器或 MATLAB Online 会话关闭时无法使用。"
+    "description": "在你自己已登录的 MATLAB Online 会话里运行 MATLAB。提供三个工具：matlab_run（执行代码并取回输出）、matlab_screenshot（把打开着的图窗截图回传）、matlab_session_status（自检会话是否就绪）。插件只连接本机开启了远程调试的 Edge，不读取任何凭据、不代替你登录；浏览器或 MATLAB Online 会话关闭时无法使用。"
   }
 }

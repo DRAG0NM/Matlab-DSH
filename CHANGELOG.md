@@ -6,9 +6,42 @@
 ## [未发布]
 
 ### 计划中
-- `v0.3`：`matlab_screenshot`（把 figure 作为图片返回给模型）、错误模型细分、启动自检
 - `v0.4`：本地后端（`matlab -batch` / Octave），Online 降为可选
-- `v0.5`：文件上传/下载与产物收集
+- `v0.5`：文件上传/下载与产物收集（Files 面板与上传落点会漂移，需按实测结论重做）
+
+## [0.3.0-alpha.0] - 2026-12-03
+
+### 新增
+- **`matlab_screenshot` 工具**：逐个导出 IDE 里图窗的 `<canvas>`（设备像素、所见即所得），
+  并随工具结果回传图片；比 `exportgraphics` 快一个数量级，不依赖 Files 面板与文件下载，
+  也不需要切换标签页
+- **`matlab_session_status` 工具**：只读自检，识别未登录 / 已登录未进 IDE / 就绪 /
+  结构不匹配，报告 IDE 构建哈希与已验证状态；`deep: true` 附带 pwd、MATLAB 版本、
+  Signal/Control 工具箱授权
+- **统一错误模型**（`src/matlab/errors.ts`）：每个失败带稳定错误码与「下一步」建议
+  （`needs-login` / `ide-closed` / `busy-timeout` / `ui-changed` / `focus-refused` /
+  `no-figures` / `download-failed` 等）
+- **会话发现层**（`src/matlab/session.ts`）：连接、选页、页面状态判定、IDE 结构断言
+  收敛到一处，run / status / screenshot 共用
+- **输出截断提示**：解析 `dsh_run` 的日志摘要，完整输出比窗口取回内容长时明确提示
+- **上传落点漂移的自愈**：脚本被传到 Files 面板当前目录而 `pwd` 不同时，
+  用一次检索 `dir('**/...')` 找回并重试（脚本从未执行，不会重复副作用）
+
+### 变更
+- `matlab_run` 失败信息改为「错误码 + 原因 + 下一步」；后台页面会尽力激活
+  （`Page.bringToFront` + 生命周期 active + 焦点模拟），减少 UI 同步滞后
+- `scripts/e2e.mjs` 支持 `run` / `status [--deep]` / `screenshot [序号]` 三种验收
+- README / DESIGN / FINDINGS / locale 同步 v0.3 能力与实测结论
+
+### 已验证
+- 新笔记本环境（Edge 156 + MATLAB Online R2026b，构建 `R427387d161`）实测通过：
+  `matlab_run` 执行、`matlab_session_status`（未登录 / 未进 IDE / 就绪 / 深度探针）、
+  `matlab_screenshot` 双图窗导出与序号选择、无图窗/越界/未登录错误路径
+
+### 已知问题
+- 图窗截图是「所见即所得」的屏幕分辨率，不做报告级白底重排；报告用图请在
+  `matlab_run` 里用 `exportgraphics` 自行导出
+- 图形窗口若被用户收进浮动窗口而非标签页，截图只覆盖可见图窗
 
 ## [0.2.0-alpha.0] - 2026-12-02
 

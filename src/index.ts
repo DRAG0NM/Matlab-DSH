@@ -28,10 +28,50 @@ export type {
 } from './cdp/types.js';
 
 export {
+  MatlabError,
+  classifyPage,
+  connectionFailure,
+  formatError,
+  isMatlabError,
+  pageStateError,
+  structureError,
+  timeoutError,
+} from './matlab/errors.js';
+export type { MatlabErrorCode, PageFacts, PageState } from './matlab/errors.js';
+
+export {
+  CMD_WINDOW,
+  READ_WINDOW,
+  blockingStructures,
+  buildHashFromUrl,
+  ensureIde,
+  ensureIdeStructure,
+  missingStructures,
+  openOnlineSession,
+  readIdeStructure,
+  readIdeUrl,
+  readPageFacts,
+  resolveConnection,
+} from './matlab/session.js';
+export type { IdeStructure, OnlineSession, ResolvedConnection, SessionConnection } from './matlab/session.js';
+
+export {
+  buildProbeCommand,
+  formatStatus,
+  parseProbeOutput,
+  probeSession,
+} from './matlab/status.js';
+export type { ServerProbe, SessionState, SessionStatus } from './matlab/status.js';
+
+export {
   buildRawCommand,
+  buildSearchRunCommand,
   extractSentinelOutput,
   focusCommandWindow,
+  looksLikeMissingHelper,
+  looksLikeMissingUpload,
   parseArgs as parseMrunArgs,
+  parseRunMarker,
   runRemote,
   sentinelMarks,
   waitForSentinels,
@@ -57,3 +97,6 @@ export type {
   FolderHitFound,
   FolderHitMissing,
 } from './matlab/folder.js';
+
+export { captureFigures, captureLimitNote, figureFileName } from './matlab/screenshot.js';
+export type { CaptureOptions, CaptureResult, CapturedFigure } from './matlab/screenshot.js';

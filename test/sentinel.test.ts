@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { buildRawCommand, extractSentinelOutput, sentinelMarks } from '../src/matlab/run.js';
+import {
+  buildRawCommand,
+  buildSearchRunCommand,
+  extractSentinelOutput,
+  looksLikeMissingHelper,
+  looksLikeMissingUpload,
+  parseRunMarker,
+  sentinelMarks,
+} from '../src/matlab/run.js';
 
 const TOKEN = 'k3x9ab';
 const { begin, end } = sentinelMarks(TOKEN);
@@ -56,4 +64,43 @@ test('buildRawCommand：回显里不会出现完整哨兵（运行时由 MATLAB 
   assert.ok(cmd.startsWith('clc; '), '命令先 clc，避免读到历史回显');
   assert.ok(cmd.includes('; disp(1+1); '), '用户代码原样嵌入');
   assert.ok(cmd.includes('fprintf'), '用 fprintf 打印哨兵');
+});
+
+test('parseRunMarker：解析 dsh_run 摘要里的日志名与完整输出字符数', () => {
+  const text = ['2', '[dsh_run] 完整输出已写入 dsh_code_k3x9ab.log（5321 字符）'].join('\n');
+  assert.deepEqual(parseRunMarker(text), { logName: 'dsh_code_k3x9ab.log', fullChars: 5321 });
+});
+
+test('parseRunMarker：没有摘要行时返回 null（raw 模式不会产生它）', () => {
+  assert.deepEqual(parseRunMarker('ans = 2'), { logName: null, fullChars: null });
+});
+
+test('looksLikeMissingUpload：脚本未找到的多语言报错都能识别', () => {
+  assert.equal(looksLikeMissingUpload('[mrun] MATLAB 错误: 未找到 dsh_code_abc.m。', 'dsh_code_abc.m'), true);
+  assert.equal(looksLikeMissingUpload('Cannot find dsh_code_abc.m', 'dsh_code_abc.m'), true);
+  assert.equal(looksLikeMissingUpload("Undefined function 'dsh_run'", 'dsh_code_abc.m'), false, '必须提到脚本名');
+  assert.equal(looksLikeMissingUpload('未找到 dsh_code_other.m', 'dsh_code_abc.m'), false, '脚本名不符不重试');
+});
+
+test('looksLikeMissingUpload：正常输出与用户代码报错不会触发重试', () => {
+  assert.equal(looksLikeMissingUpload('ans = 2', 'dsh_code_abc.m'), false);
+  assert.equal(looksLikeMissingUpload('未找到变量 x', 'dsh_code_abc.m'), false);
+});
+
+test('buildSearchRunCommand：检索脚本所在文件夹后按名调用 helper', () => {
+  const command = buildSearchRunCommand('dsh_code_abc.m', 'tok123');
+  assert.ok(command.startsWith('clc; '));
+  assert.ok(command.includes("dir('**/dsh_code_abc.m')"), '先按 pwd 递归检索');
+  assert.ok(command.includes("dir('/MATLAB Drive/**/dsh_code_abc.m')"), '再按 Drive 根检索兜底');
+  assert.ok(command.includes("addpath(f(1).folder, '-begin')"));
+  assert.ok(command.includes("dir('**/dsh_run.m')"), 'helper 也要能找回');
+  assert.ok(command.includes("addpath(h(1).folder, '-begin')"));
+  assert.ok(command.includes("dsh_run('dsh_code_abc.m', 'tok123')"));
+});
+
+test('looksLikeMissingHelper：识别 helper 未上传成功的报错', () => {
+  assert.equal(looksLikeMissingHelper("函数或变量 'dsh_run' 无法识别。"), true);
+  assert.equal(looksLikeMissingHelper("Undefined function 'dsh_run'"), true);
+  assert.equal(looksLikeMissingHelper('ans = 2'), false);
+  assert.equal(looksLikeMissingHelper("无法识别变量 'x'"), false, '必须提到 helper 名');
 });

@@ -15,9 +15,9 @@
 
 ```
 ┌──────────────────────────────────────────────────┐
-│ Tools（agent 可见）                               │
-│  matlab_run / matlab_upload_and_run               │
-│  matlab_screenshot / matlab_session_status        │
+│ Tools（agent 可见，v0.3 已实现 3 个）             │
+│  matlab_run / matlab_screenshot                   │
+│  matlab_session_status                            │
 └───────────────────────┬──────────────────────────┘
                         │ 统一的执行语义与错误模型
 ┌───────────────────────▼──────────────────────────┐
@@ -27,46 +27,62 @@
 └───────────────────────┬──────────────────────────┘
                         │
 ┌───────────────────────▼──────────────────────────┐
-│ Transport                                         │
+│ Transport / 会话                                    │
 │  ├─ CdpClient（零依赖，Node ≥ 22）                 │
-│  └─ ChromeLauncher（独立 profile + 调试端口）      │
+│  └─ session（选页、页面状态、IDE 结构断言）         │
 └──────────────────────────────────────────────────┘
 ```
 
-`src/cdp.mjs` 是 Transport 层的最小实现，已在其上验证了全部页面事实（见 `FINDINGS.md`）。
+代码分工：`src/cdp` 是 Transport；`src/matlab/session.ts` 负责会话发现与状态；
+`src/matlab/run.ts` 是执行原语（哨兵协议、焦点断言、超时）；
+`src/matlab/status.ts` 自检；`src/matlab/screenshot.ts` 图窗截图；
+`src/plugin.ts` 只做 DSH 适配（配置、工具声明、错误翻译、附件回传）。
 
-## 工具面（草稿）
+## 工具面
 
-| 工具 | 入参 | 返回 |
-|---|---|---|
-| `matlab_run` | `code`, `backend?`, `timeoutMs?` | 文本输出、执行耗时、是否有警告/错误 |
-| `matlab_upload_and_run` | 本地 `.m` 路径列表、`script?` | 上传后的执行输出 + 产物文件清单 |
-| `matlab_screenshot` | `figureName?` | 图片（直接交给多模态模型看波形） |
-| `matlab_session_status` | — | 后端、登录态、检测到的 MATLAB 版本/构建哈希、工具箱可用性 |
+| 工具 | 入参 | 返回 | 状态 |
+|---|---|---|---|
+| `matlab_run` | `code`, `timeoutSeconds?` | 文本输出 + 截断提示 | ✅ v0.2 |
+| `matlab_screenshot` | `figure?` | PNG 文件路径 + 图片块（模型支持图像时） | ✅ v0.3 |
+| `matlab_session_status` | `deep?` | 状态 / 构建哈希 / 结构检查 / 可选 pwd+版本+工具箱 | ✅ v0.3 |
+| `matlab_upload_and_run` | 本地 `.m` 路径列表 | 上传后的执行输出 + 产物清单 | 路线图 v0.5 |
 
-设计原则：**执行类工具一次调用返回完整可判断的结果**，不要让模型用 4-5 次调用拼一次执行（当前原型的往返成本就是教训）。
+设计原则：**执行类工具一次调用返回完整可判断的结果**，不要让模型用 4-5 次调用拼一次执行
+（当前原型的往返成本就是教训）。
 
 ## 错误模型
 
-错误必须**可区分且可行动**，因为它们决定 agent 下一步做什么：
+错误必须**可区分且可行动**，因为它们决定 agent 下一步做什么。每个失败都是
+`{ code, message, hint }`，模型看到的是「错误码 + 原因 + 下一步」。
 
 | 错误码 | 含义 | agent 应做 |
 |---|---|---|
-| `needs-login` | 会话失效或未登录 | 停手，请用户手动登录 |
-| `ui-changed` | 关键选择器 / 构建哈希不匹配 | 停手，报告版本，不要瞎点 |
-| `busy-timeout` | 超过 `timeoutMs` 仍为忙碌 | 报告，可重试一次 |
-| `toolbox-missing` | 需要的工具箱未授权 | 建议替代写法 |
-| `output-truncated` | 输出超限 | 建议落盘后读文件 |
-| `focus-refused` | 焦点不在命令行窗口 | 内部错误，拒绝输入（防污染） |
+| `cdp-unavailable` | 调试端口连不上（浏览器没起/端口不对） | 停手，让用户按 README 启动 Edge |
+| `page-not-found` | 端口上没有 MATLAB 页面 | 停手，让用户打开 MATLAB Online |
+| `needs-login` | 停在登录页 / 登录态失效 | 停手，请用户手动登录 |
+| `ide-closed` | 已登录但没进 IDE | 请用户点「打开 MATLAB Online」 |
+| `ui-changed` | 页面结构/选择器不匹配 | 停手，报告 `matlab_session_status` 结果 |
+| `busy-timeout` | 超时仍在忙碌 | 报告最后输出；可调大 timeout 重试一次 |
+| `focus-refused` | 焦点不在命令行，拒绝输入 | 内部错误，避免污染用户文件 |
+| `input-failed` | 命令没有完整落键 | 重试；仍失败让用户刷新页面 |
+| `no-figures` | 没有打开的图窗 / 序号越界 | 先画图，或用合法序号 |
+| `screenshot-failed` | 图窗 canvas 导出失败 | 改用 exportgraphics 或重试 |
+| `download-failed` | Files 面板下载产物失败 | 产物收集按 v0.5 实测结论另做 |
+| `upload-failed` | 脚本/helper 没到 MATLAB 能找到的位置 | 刷新页面重进 IDE 后重试 |
+| `connect-failed` | 连上但收集执行上下文失败 | 刷新页面后重试 |
 
 ## 自检（专业性的关键）
 
-插件启动 / 首次调用时做一次**能力探针**，失败就明确报版本不匹配而不是产生乱七八糟的行为：
+`matlab_session_status` 不执行任何用户代码即可回答「现在能不能跑」：
 
-1. 探测 IDE 构建哈希（iframe URL 里的 `R<hash>`）并上报；
-2. 断言关键结构存在（`:has(textarea.keyCapture)`、`[aria-live]` 状态区、`.liveOutputRegion`）；
-3. 断言 `Signal_Toolbox` / `Control_Toolbox` 授权状态；
-4. 维护一张「已验证版本」表，未列出的版本标记为 `untested`，照常运行但提示。
+1. 页面状态用**与界面语言无关**的结构信号判断：密码框 → 未登录；IDE 入口按钮 → 未进 IDE；
+   执行上下文 + 命令行结构 → 就绪；
+2. 从 IDE iframe 的 URL 取构建哈希（`R<hash>`），维护一张已验证构建表（当前
+   `R427387d161`），未列出的构建照常运行但提示 `untested`；
+3. 断言执行必需结构：`textarea.keyCapture[aria-label="Command Window"]`、
+   `.commandWindowView`；`.liveOutputRegion` 缺失只提示不阻塞；
+4. `deep: true` 时敲一条只读探针，取回 `pwd`、MATLAB release/version、
+   Signal/Control 工具箱授权。
 
 ## 执行协议
 
@@ -78,13 +94,15 @@ fprintf('\n<<<DSH:END:%TOKEN%>>>\n');
 ```
 
 - 用唯一 token 收敛输出，避免读到历史回显；
-- 超长输出自动改走 `diary` 落盘 + 文件回读；
-- 执行前记录 `.liveOutputRegion` 的初始状态，执行后只取增量。
+- 命令行窗口只保留约 900 字符滚动区：结束哨兵才是可靠完成信号，
+  完整输出由 helper 写入 `.log`，超出窗口时 matlab_run 明确提示截断；
+- 上传落点跟随 Files 面板当前目录，可能与 `pwd` 漂移：执行"脚本未找到"时
+  用一次 `dir('**/…')` 检索副本并重试（脚本从未执行，不会重复副作用）。
 
 ## 安全边界
 
-1. 只连 **localhost** 的 CDP 端口，且端口由本插件启动的浏览器创建；
-2. `--allowed-origins` 白名单到 `matlab.mathworks.com` / `mathworks.com` 域；
+1. 只连 **localhost** 的 CDP 端口，且端口由用户自己启动的浏览器创建；
+2. 只操作可见界面与页面自身的渲染结果（不逆向 MATLAB Online 的 WebSocket 协议）；
 3. 不读取、不导出、不持久化任何 cookie 或凭据；
 4. 破坏性操作（删文件、清工作区）需要在工具层显式确认开关；
 5. 会话目录（profile）可随时整体删除，不留残留。
@@ -94,11 +112,11 @@ fprintf('\n<<<DSH:END:%TOKEN%>>>\n');
 | 版本 | 内容 |
 |---|---|
 | `v0.1` ✅ | CDP 驱动 + 事实文档 |
-| `v0.1.1` | TypeScript 迁移：源码分层为 `src/cdp` + `src/matlab` + `src/cli`，`lib/` 为构建产物，新增 `node:test` 单测 |
+| `v0.1.1` ✅ | TypeScript 迁移：源码分层为 `src/cdp` + `src/matlab` + `src/cli`，`lib/` 为构建产物，新增 `node:test` 单测 |
 | `v0.2` ✅ | DSH bundle 骨架 + locale + 图标 + `matlab_run` 单工具（已安装验证） |
-| `v0.3` | `matlab_screenshot` + 哨兵输出协议 + 错误模型 + 自检 |
+| `v0.3` ✅ | `matlab_screenshot`（canvas 截图回传）+ `matlab_session_status` 自检 + 错误模型 + 输出截断提示（实测通过） |
 | `v0.4` | 本地后端（`matlab -batch` / Octave），Online 降为可选 |
-| `v0.5` | 文件上传/下载、产物收集 |
+| `v0.5` | 文件上传/下载、产物收集（需处理 Files 面板与上传落点漂移） |
 | `v1.0` | 双语文档、详情页、索引条目、CI 发布 |
 
 ## 未决问题
@@ -106,4 +124,6 @@ fprintf('\n<<<DSH:END:%TOKEN%>>>\n');
 - **DSH 宿主内如何拉起 GUI 浏览器**：插件跑在 Electron 主进程，`spawn` 一个 GUI 进程在 Windows 上是否需要特殊处理（实测从 pwsh 启动可正常工作，宿主内待验证）。
 - **同一 profile 的并发**：Playwright/Chrome 的 profile 同一时刻只能被一个实例使用；多 session 并发需要排队或独立 profile。
 - **长时任务**：MATLAB Online 空闲会断连，工具需要"重连并续跑"还是"失败重试"，取决于实测。
+- **Files 面板与上传落点漂移（v0.5 前必须解决）**：实测 `#fileupload` 的落点跟随 Files 面板当前目录，可能与 `pwd` 不一致；页面被后台节流时面板列表与目录还会停更。当前用检索自愈兜底，产物收集要另想办法。
+- **图窗截图分辨率**：截图是屏幕渲染分辨率（设备像素），图窗小则图小；如需要更高分辨率，可让用户在 `matlab_run` 里先调大图窗尺寸或改用 `exportgraphics`。
 

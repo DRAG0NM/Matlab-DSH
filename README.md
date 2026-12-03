@@ -2,8 +2,9 @@
 
 > 让 AI Agent 在你的浏览器里操作 **MATLAB Online** —— 用你自己的登录会话，不碰凭据、不绕访问控制。
 
-**状态：`v0.2.0-alpha`** —— 已可作为 DSH 插件安装，提供 `matlab_run` 单个工具。
-图（figure）回传、本地后端、产物下载等仍在路线图上。
+**状态：`v0.3.0-alpha`** —— 已可作为 DSH 插件安装，提供 3 个工具：
+`matlab_run`（执行代码）、`matlab_screenshot`（把图窗截图回传给模型）、
+`matlab_session_status`（会话自检）。本地后端、产物下载仍在路线图上。
 
 ## 为什么做这个
 
@@ -16,7 +17,7 @@
 
 | 后端 | 依赖 | 状态 |
 |---|---|---|
-| `online` | 你自己的 MATLAB Online 会话 + Edge | ✅ v0.2 可用 |
+| `online` | 你自己的 MATLAB Online 会话 + Edge | ✅ v0.3 可用 |
 | `local` | 本地 MATLAB / Octave | 路线图 v0.4（官方 MCP Server 已覆盖，届时只做衔接） |
 
 ## 安装（DSH 插件）
@@ -58,8 +59,15 @@ DSH → 插件 → 添加插件 → 选择本目录
 | 工具 | 作用 |
 |---|---|
 | `matlab_run` | 把 MATLAB 代码送进 MATLAB Online 命令行并返回输出；`timeoutSeconds` 可按次覆盖 |
+| `matlab_screenshot` | 直接导出打开着的图窗 canvas（设备像素、所见即所得），随工具结果回传图片 |
+| `matlab_session_status` | 只读自检：是否登录、是否已进 IDE、构建哈希、关键结构是否齐全；`deep: true` 时附带 pwd / 版本 / 工具箱授权 |
 
-失败语义：浏览器没起 / 没登录 → 连接错误；执行超时 → 抛出并附上最后一段输出；焦点不在命令行窗口 → 拒绝输入（防污染用户文件）。
+失败语义：每个失败都带稳定错误码和「下一步」建议（`needs-login` / `ide-closed` /
+`busy-timeout` / `ui-changed` / `focus-refused` / `no-figures` …），agent 不用猜。
+命令行窗口只保留约 900 字符滚动区，长输出会被截断并明确提示。
+
+> 实操建议：把带调试端口的 Edge 窗口留在可见状态（不要最小化）。浏览器会节流
+> 后台页面的 UI 同步，插件会尽力把页面激活，但保持窗口可见能让上传/文件面板更可靠。
 
 ## 已验证到什么程度
 
@@ -68,12 +76,19 @@ DSH → 插件 → 添加插件 → 选择本目录
 
 | 环节 | 结果 |
 |---|---|
-| 连接带调试端口的独立 Edge | `Edg/143`，CDP 9222 |
+| 连接带调试端口的独立 Edge | 实机验证 Edge 143 / 156，CDP 9222 |
 | 进入跨域 iframe 里的 IDE | ✅ executionContext 匹配 `matlab-1b.mathworks.com` |
 | 定位命令行窗口输入区 | ✅ `textarea.keyCapture[aria-label="Command Window"]` |
 | 发送真实键盘输入 | ✅ `disp(1+1)` 正确落键 |
-| 判断执行完成 | ✅ 实时区域 `忙碌提示符` → `就绪提示符` |
+| 判断执行完成 | ✅ 用哨兵标记收敛，不依赖界面语言 |
 | 读取输出 | ✅ 短输出、多行输出均准确取回 |
+| 会话自检 | ✅ 未登录 / 已登录未进 IDE / 就绪三态识别，构建哈希 `R427387d161` 已验证 |
+| 图窗截图 | ✅ 两个图窗逐张导出，770×800 设备像素，所见即所得 |
+| 错误路径 | ✅ 未登录、无图窗、序号越界都返回带「下一步」的错误码 |
+
+图窗截图不经过 `exportgraphics` 与文件下载：IDE 里每个图窗就是一个
+`.figureContentPane` + `<canvas>`，直接遍历面板导出 `canvas.toDataURL('image/png')`
+即可——不需要切换标签页，秒级完成，也不依赖 Files 面板。
 
 真实用途验证：本项目已在 MATLAB Online 里完整跑完一份《信号与系统的时域分析》实验
 （5 个步骤、24 张图、报告数据），见 `docs/FINDINGS.md` 里的实测记录。

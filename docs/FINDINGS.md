@@ -149,7 +149,10 @@ Page.setInterceptFileChooserDialog { enabled: true }
 
 ### 上传落点跟随"当前文件夹"
 
-上传落在 Files 面板当前显示的文件夹，也就是 MATLAB 的 `pwd`。所以**先用 `cd` 切好目录，再上传**；不要在同一条命令里先 `cd` 再 `run`——脚本会被传到旧目录，`run` 必然找不到。
+上传落在 Files 面板当前显示的文件夹，**通常**等于 MATLAB 的 `pwd`。所以**先用 `cd` 切好目录，再上传**；不要在同一条命令里先 `cd` 再 `run`——脚本会被传到旧目录，`run` 必然找不到。
+
+> ⚠️ 2026-12-03 更正：两者会**漂移**（面板目录跟随 `cd` 有滞后，后台页面还会停更），
+> 详见 §12。当前实现遇到「未找到脚本」会用一次检索自愈。
 
 ### 同名文件会弹「替换文件」确认框
 
@@ -222,9 +225,98 @@ MATLAB Online 服务端中文渲染正常，**无缺字**。可以放心用中�
 
 `exportgraphics` 在 MATLAB Online 上每张约 10–30 秒。一个脚本出 8 张图约需 3–5 分钟，**超时不要设小于 10 分钟**。
 
-## 10. 待验证
+> 2026-12-03 补充：插件的 `matlab_screenshot` 不再走 `exportgraphics`，而是直接导出
+> IDE 渲染的图窗 canvas（秒级，见 §11）。本节的白底处理仍然适用于**用户要报告级图片**
+> 的场景——让用户在 `matlab_run` 里自己 `exportgraphics`。
 
-- [ ] 会话空闲超时后的行为与恢复路径
-- [ ] 英文界面下的状态文案，用于验证"去本地化"方案
-- [ ] 多文件上传与大批量产物的打包下载（已用 zip 单包验证可行）
+## 10. 会话自检与错误模型（2026-12-03 实测补充）
+
+环境：全新笔记本、`Edge 156.0.4314.58`、MATLAB Online `R2026b`、构建 `R427387d161`、
+Node v24.16.0。**同一账号的旧实验文件仍在 MATLAB Drive 里**，可用于验证状态判定与文件面板行为。
+
+### 页面状态可以完全不依赖文案判断
+
+| 状态 | 结构信号 |
+|---|---|
+| 登录页 | 存在 `input[type=password]`，或 URL 含 `login.mathworks.com` |
+| 已登录未进 IDE | 页面上有文字匹配 `/MATLAB\s*Online/i` 的 `<button>`（「打开 MATLAB Online」），或标题匹配 `MATLAB Home` |
+| IDE 就绪 | 执行上下文 origin 含 `matlab-1b`，且 IDE 内存在命令行结构 |
+
+登录页标题实测是 `MATLAB 登录 | MATLAB 和 Simulink`（中文），Home 标题是 `MATLAB Home`，
+IDE 页面标题会变成 `MATLAB Online R2026b`。**不要用标题做唯一判据**，用上表的结构信号。
+
+### 构建哈希
+
+IDE iframe 的 URL 形如
+`https://matlab-1b.mathworks.com/matlab/ui/R427387d161/ui/webgui/src/index-matlabonlineserver.html?…`，
+`location.href` 在 IDE 执行上下文里可直接读到，取 `/R[0-9a-f]{6,}/i` 即构建哈希。
+本次环境与旧环境构建哈希一致（`R427387d161`）。
+
+### 就绪后的深度探针（一条命令）
+
+```
+clc; fprintf('PWD=<%s>\n', pwd); try, v = ver('MATLAB'); fprintf('RELEASE=<%s>\n', v.Release); fprintf('VERSION=<%s>\n', v.Version); ...; end
+```
+
+实测返回 `pwd=/MATLAB Drive`、`ver('MATLAB').Release = '(R2026b)'`（**带括号**，
+展示前要剥掉）、`Version = '26.2'`；`license('test','Signal_Toolbox')` 与
+`Control_Toolbox` 均为 `1`。
+
+## 11. 图形窗口截图：直接导出 canvas（2026-12-03 实测）
+
+**结论：不需要 `exportgraphics`，也不需要文件下载，甚至不需要切换标签页。** IDE 里每个图窗就是一个
+`.figureContentPane`（`id` 形如 `matlab_ui_FigureContentPane_N`），内含一个
+`<canvas>`（元素 class 可能为 `SceneView`）。
+
+```js
+// 图窗标签页与内容面板通过 aria-controls 关联（与界面语言无关）
+[...document.querySelectorAll('[role=tab][aria-controls]')]
+  .filter(t => document.getElementById(t.getAttribute('aria-controls')).classList.contains('figureContentPane'))
+
+// 每个面板的 canvas 都保留自己的渲染结果（即使面板 visibility:hidden）
+document.getElementById(paneId).querySelector('canvas').toDataURL('image/png')
+```
+
+实测要点：
+
+1. 图窗默认形成**标签页组**（标签文字 `Figure 1` / `Figure 2`，位于 `Figures` 组下）；
+2. canvas 的 `width/height` 是**设备像素**（实测 CSS 385×400 → 770×800，2× DPI），
+   画质足够模型读图；截图内容就是用户所见（深色主题图会以深色底导出）；
+3. **隐藏标签页的 canvas 仍保留该图窗的渲染结果**（实测 hidden pane 的
+   `toDataURL` 仍返回 70KB+ 的 PNG）——所以无需切页，逐个面板导出即可；
+4. 早期实现是"点标签页 → 等面板 visible → 截图"，实测存在竞态：标签页会先切过去，
+   但新图窗的画面要等服务器渲染返回，此时导出的还是上一张（曾复现两张图完全相同）；
+   改为直接导出全部面板后问题消失；
+5. `toDataURL` 在 WebGL canvas 上可能受 `preserveDrawingBuffer` 影响，需检查返回
+   是否为空/过短，失败时短暂重试（本次实测可正常导出）。
+
+## 12. Files 面板与上传落点会漂移（2026-12-03 实测，v0.5 前必须重做）
+
+这是本日踩到的最深的坑，先记事实：
+
+1. **`#fileupload` 的落点是 Files 面板的当前目录，不一定是 MATLAB 的 `pwd`。**
+   实测：`pwd=/MATLAB Drive`，但上传的脚本落在 `/MATLAB Drive/dsh_probe/`
+   （面板此前跟随 `cd` 进过这个目录）；`dsh_run('x.m')` 因此报「未找到 x.m」。
+2. **页面被后台节流时，Files 面板会停更。** 实测把 Edge 窗口放在后台/被遮挡数分钟后：
+   - `document.visibilityState === 'hidden'`；
+   - 面板里看不到后来新建的文件（`/MATLAB Drive` 下已有 100+ 文件，面板只显示载入时的旧列表）；
+   - 右键菜单不弹（需要鼠标 `mouseMoved` + 选中行 + 右键才能弹出，且页面需 visible）；
+   - `Page.setWebLifecycleState {state:'active'}` + `Emulation.setFocusEmulationEnabled`
+     能把 `visibilityState` 变回 `visible`，**但不会立即刷新面板列表**。
+3. 面板面包屑（`.addressBarContainer`）显示的是**顶层 Current Folder 工具栏**的路径
+   （跟随 `pwd`），不能代表侧边 `Current Folder` 面板自己的目录。
+4. 右键菜单可以稳定复现：先 `scrollIntoView` → 左键选中行 → `mouseMoved` 到行中心 →
+   `mousePressed/Released button=right buttons=2/0`，菜单项含「打开 / 预览 / 复制路径 / 删除 /
+   下载 …」。菜单 DOM 在 `.mwContextMenu`，项文字在 `.mwTextLine`。
+
+→ 对产物的影响：**不要用「Files 面板右键下载」作为 v0.3 的截图路径**（已改成 canvas 导出）。
+v0.5 收集产物时必须先解决"面板目录与 pwd 同步"，或改用不依赖面板的通道。
+
+## 13. 待验证
+
+- [ ] 会话空闲超时后的行为与恢复路径（本次会话持续使用中未触发）
+- [ ] 英文界面下的完整回归（结构判据已去文案化，但错误文案仍是中文）
+- [ ] 多文件上传与大批量产物的打包下载（已用 zip 单包验证可行，但受 §12 面板问题影响）
+- [ ] 图窗被拖成浮动窗口（而非标签页）时的截图覆盖
+- [ ] 图窗在隐藏期间被程序改动后，canvas 里是否为最新画面（当前按"所见即所得"处理）
 

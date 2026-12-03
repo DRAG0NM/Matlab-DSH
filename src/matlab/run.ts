@@ -1,4 +1,4 @@
-// MATLAB Online 执行原语（原型阶段）
+// MATLAB Online 执行原语
 //
 //   node lib/cli/mrun.js --code "disp(1+1)"
 //   node lib/cli/mrun.js --file C:\path\to\script.m [--cwd "/MATLAB Drive/实验1"]
@@ -28,15 +28,19 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { Cdp } from '../cdp/client.js';
-import { findContext, listTargets, pickPage } from '../cdp/frames.js';
+import type { Cdp } from '../cdp/client.js';
+import { MatlabError } from './errors.js';
+import {
+  CMD_WINDOW,
+  READ_WINDOW,
+  ensureIde,
+  ensureIdeStructure,
+  openOnlineSession,
+  type SessionConnection,
+} from './session.js';
 
 /** 连接参数（CLI 从 CDP_PORT / CDP_MATCH / MATLAB_FRAME 环境变量读取后传入）。 */
-export interface RunConnection {
-  port?: number;
-  match?: string;
-  frame?: string;
-}
+export type RunConnection = SessionConnection;
 
 export type RunMode = 'code' | 'file' | 'run' | 'cd' | 'raw' | 'help' | null;
 
@@ -53,7 +57,7 @@ export interface RunOptions {
 export type RunOutcome =
   | { kind: 'raw-ok'; output: string }
   | { kind: 'raw-timeout'; output: string }
-  | { kind: 'ok'; output: string }
+  | { kind: 'ok'; output: string; logName: string | null; fullChars: number | null }
   | { kind: 'timeout'; output: string }
   | { kind: 'pwd'; pwd: string };
 
@@ -69,24 +73,7 @@ export interface SentinelWaitTimeout {
 
 export type SentinelWaitResult = SentinelWaitOk | SentinelWaitTimeout;
 
-const DEFAULT_PORT = 9222;
-const DEFAULT_MATCH = 'matlab.mathworks.com';
-const DEFAULT_FRAME = 'matlab-1b';
-
-/**
- * helper 的绝对路径：源码在 src/matlab/run.ts、产物在 lib/matlab/run.js，
- * 两者相对仓库根都相差两级目录，所以同一个相对路径在两种布局下都成立。
- */
-const HELPER_FILE = new URL('../../matlab/dsh_run.m', import.meta.url);
-
 const UPLOAD_INPUT = '#fileupload';
-
-const CMD_WINDOW = `[...document.querySelectorAll('textarea.keyCapture')].find(t => t.getAttribute('aria-label') === 'Command Window')`;
-
-const READ_WINDOW = `(() => {
-  const v = [...document.querySelectorAll('.commandWindowView')].find(e => e.getClientRects().length);
-  return v ? v.innerText : null;
-})()`;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -145,6 +132,56 @@ export function extractSentinelOutput(windowText: string, begin: string, end: st
   return body.trim();
 }
 
+/**
+ * 解析 dsh_run 写在窗口摘要里的日志信息。
+ *
+ * helper 固定输出 `[dsh_run] 完整输出已写入 <文件>（<N> 字符）`；
+ * 窗口里只显示末尾若干行，N 大于窗口字数时说明输出被截断。
+ */
+export function parseRunMarker(text: string): { logName: string | null; fullChars: number | null } {
+  const match = /\[dsh_run\]\s*完整输出已写入\s+(\S+)\s*（\s*(\d+)\s*字符）/.exec(text);
+  if (!match) return { logName: null, fullChars: null };
+  return { logName: match[1], fullChars: Number(match[2]) };
+}
+
+/**
+ * 判断一次执行输出是否像「上传的脚本没在 pwd 里」。
+ *
+ * 实测坑：`#fileupload` 的落点跟随 Files 面板的当前文件夹，而面板目录与
+ * MATLAB 的 `pwd` 可能漂移（例如脚本里 cd 过、页面曾被后台节流）。
+ * 这时 dsh_run 会报「未找到 <脚本名>」。本函数只做语言容忍的文本判断，
+ * 命中后用一次带检索的重试自愈（脚本从未执行过，重试不会产生重复副作用）。
+ */
+export function looksLikeMissingUpload(output: string, scriptName: string): boolean {
+  if (!output.includes(scriptName)) return false;
+  return /未找到|找不到|not\s*found|cannot\s+find|no such file|未定义函数|undefined function/i.test(output);
+}
+
+/** 构造「从任意目录找回上传文件并执行」的自愈命令。 */
+export function buildSearchRunCommand(scriptName: string, token: string): string {
+  const escaped = scriptName.replace(/'/g, "''");
+  return [
+    'clc',
+    `f = [dir('**/${escaped}'); dir('/MATLAB Drive/**/${escaped}')]`,
+    `if ~isempty(f), addpath(f(1).folder, '-begin'); end`,
+    `h = [dir('**/dsh_run.m'); dir('/MATLAB Drive/**/dsh_run.m')]`,
+    `if ~isempty(h), addpath(h(1).folder, '-begin'); end`,
+    `dsh_run('${escaped}', '${token}')`,
+  ].join('; ');
+}
+
+/**
+ * 判断超时输出里是否像「helper 根本没上传成功」。
+ *
+ * 上传目标目录失效（例如 Files 面板停在已删除的文件夹）时，命令行会报
+ * `函数或变量 'dsh_run' 无法识别`，而且不会打印结束哨兵，只能等超时。
+ * 命中时给出「刷新页面」这种真正能解决问题的提示。
+ */
+export function looksLikeMissingHelper(output: string): boolean {
+  if (!output.includes('dsh_run')) return false;
+  return /无法识别|未定义函数或变量|is not recognized|undefined function|is not defined/i.test(output);
+}
+
 /** 轮询命令行窗口，等结束哨兵出现（超时返回窗口末尾一段文本）。 */
 export async function waitForSentinels(
   cdp: Cdp,
@@ -176,14 +213,22 @@ export async function focusCommandWindow(cdp: Cdp, ctxId: number): Promise<void>
     const active = document.activeElement;
     return active === el ? 'ok' : 'focus-failed:' + (active ? active.tagName + '/' + (active.getAttribute('aria-label') || '') : 'none');
   })()`, ctxId);
-  if (r !== 'ok') throw new Error('command window focus refused: ' + String(r));
+  if (r === 'missing') {
+    throw new MatlabError(
+      'ui-changed',
+      '找不到 MATLAB Online 的命令行输入区（textarea.keyCapture）。',
+      '用 matlab_session_status 检查页面结构；不要盲目输入，可能把字符打进用户的编辑器文件。',
+    );
+  }
+  if (r !== 'ok') {
+    throw new MatlabError(
+      'focus-refused',
+      `命令行窗口没有取得焦点（当前焦点：${String(r)}），拒绝输入。`,
+      '把鼠标点进 MATLAB Online 的命令行窗口后重试。',
+    );
+  }
 }
 
-/**
- * 执行一次 mrun，返回结果供 CLI 打印。
- *
- * 只负责浏览器侧的动作，不直接 console / process.exit（保持可测试、可复用）。
- */
 /**
  * 确保命令行是干净的，再输入新命令。
  *
@@ -197,20 +242,30 @@ export async function focusCommandWindow(cdp: Cdp, ctxId: number): Promise<void>
 async function ensureCleanCommandLine(cdp: Cdp, ctxId: number, attempts = 3): Promise<void> {
   for (let i = 0; i < attempts; i += 1) {
     const raw = await cdp.eval(
-      `(() => { const t = [...document.querySelectorAll('textarea.keyCapture')].find(x => x.getAttribute('aria-label') === 'Command Window'); return t ? t.value : null; })()`,
+      `(() => { const t = ${CMD_WINDOW}; return t ? t.value : null; })()`,
       ctxId,
     );
-    if (raw === null || raw === undefined) throw new Error('找不到命令行输入区（MATLAB Online 结构可能已变）');
+    if (raw === null || raw === undefined) {
+      throw new MatlabError(
+        'ui-changed',
+        '找不到命令行输入区（MATLAB Online 结构可能已变）。',
+        '用 matlab_session_status 记录版本与结构检查结果。',
+      );
+    }
     const tail = String(raw).split('\n').pop() ?? '';
     if (tail.trim() === '') return;
     // Esc 在 MATLAB 命令行里取消当前输入
     await cdp.press('Escape');
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error('命令行有残留输入且无法自动清空，请手动在 MATLAB Online 命令行按 Esc 后重试');
+  throw new MatlabError(
+    'input-failed',
+    '命令行有残留输入且无法自动清空。',
+    '让用户手动在 MATLAB Online 命令行按 Esc，然后重试。',
+  );
 }
 
-const READ_INPUT = `(() => { const t = [...document.querySelectorAll('textarea.keyCapture')].find(x => x.getAttribute('aria-label') === 'Command Window'); return t ? t.value : null; })()`
+const READ_INPUT = `(() => { const t = ${CMD_WINDOW}; return t ? t.value : null; })()`;
 
 /**
  * 输入命令并回读校验。
@@ -229,34 +284,35 @@ async function typeAndVerify(cdp: Cdp, ctxId: number, text: string, attempts = 2
     const value = String((await cdp.eval(READ_INPUT, ctxId)) ?? '');
     if (value.includes(text)) return;
     // 被截断或污染：清行后重试
-    await cdp.press('Escape')
-    await new Promise((resolve) => setTimeout(resolve, 300))
+    await cdp.press('Escape');
+    await new Promise((resolve) => setTimeout(resolve, 300));
   }
-  throw new Error('命令没有完整进入 MATLAB Online 命令行（界面可能仍在初始化），请稍后重试')
+  throw new MatlabError(
+    'input-failed',
+    '命令没有完整进入 MATLAB Online 命令行（界面可能仍在初始化）。',
+    '等几秒重试；仍然失败就刷新 MATLAB Online 页面。',
+  );
 }
 
-export async function runRemote(options: RunOptions, connection: RunConnection = {}): Promise<RunOutcome> {
+/**
+ * 执行一次 mrun，返回结果供 CLI 打印。
+ *
+ * 只负责浏览器侧的动作，不直接 console / process.exit（保持可测试、可复用）。
+ */
+export async function runRemote(
+  options: RunOptions,
+  connection: RunConnection = {},
+): Promise<RunOutcome> {
   const mode = options.mode;
   if (!mode || mode === 'help') throw new Error('runRemote: missing execution mode');
   const value = options.value;
   if (value === null) throw new Error('missing value for --' + mode);
-  const port = connection.port ?? DEFAULT_PORT;
-  const match = connection.match ?? DEFAULT_MATCH;
-  const frame = connection.frame ?? DEFAULT_FRAME;
 
-  const page = pickPage(await listTargets(port), match);
-  const cdp = await new Cdp(page.webSocketDebuggerUrl).open();
+  const session = await openOnlineSession(connection);
+  const cdp = session.cdp;
   try {
-    // 后台标签页会被浏览器节流，命令行窗口的文本更新可能滞后，
-    // 导致轮询读到的始终是旧快照。激活标签页再操作（失败不影响主流程）。
-    try {
-      await cdp.send('Page.bringToFront');
-    } catch {
-      /* 该命令在某些目标上不可用，忽略 */
-    }
-    const contexts = await cdp.collectContexts(800);
-    const ctx = findContext(contexts, frame);
-    if (!ctx) throw new Error(`no execution context matched frame "${frame}" — is MATLAB Online loaded?`);
+    const ctx = await ensureIde(session);
+    await ensureIdeStructure(session);
 
     await focusCommandWindow(cdp, ctx.id);
     await ensureCleanCommandLine(cdp, ctx.id);
@@ -282,7 +338,13 @@ export async function runRemote(options: RunOptions, connection: RunConnection =
       await sleep(2500);
       const text = await cdp.eval(READ_WINDOW, ctx.id);
       const m = /PWD=<([^>]*)>/.exec(String(text || ''));
-      if (!m) throw new Error('cd 失败，命令行输出：' + String(text || '').slice(-300));
+      if (!m) {
+        throw new MatlabError(
+          'input-failed',
+          'cd 命令没有返回预期的 PWD 标记，输出：' + String(text || '').slice(-300),
+          '确认目标文件夹在当前 MATLAB Drive 里存在，或先刷新 Files 面板。',
+        );
+      }
       return { kind: 'pwd', pwd: m[1] };
     }
 
@@ -304,7 +366,9 @@ export async function runRemote(options: RunOptions, connection: RunConnection =
     }
 
     // 2) 上传 helper（--run 模式只传 helper，目标脚本已在 Drive 里）
-    const helperPath = fileURLToPath(HELPER_FILE);
+    // helper 的绝对路径：源码在 src/matlab/run.ts、产物在 lib/matlab/run.js，
+    // 两者相对仓库根都相差两级目录，所以同一个相对路径在两种布局下都成立。
+    const helperPath = fileURLToPath(new URL('../../matlab/dsh_run.m', import.meta.url));
     const files = [helperPath];
     if (scriptPath && scriptName !== 'dsh_run.m') files.push(scriptPath);
     await cdp.setFileInput(UPLOAD_INPUT, files, ctx.id);
@@ -334,10 +398,25 @@ export async function runRemote(options: RunOptions, connection: RunConnection =
 
     // 5) 等哨兵
     const result = await waitForSentinels(cdp, ctx.id, token, options.timeoutMs);
-    if (result.status === 'ok') return { kind: 'ok', output: result.output };
+    if (result.status === 'ok') {
+      // 上传落点与 pwd 漂移时脚本会「未找到」：用检索方式自愈一次。
+      if (looksLikeMissingUpload(result.output, scriptName)) {
+        const retryToken = randomToken();
+        await focusCommandWindow(cdp, ctx.id);
+        await typeAndVerify(cdp, ctx.id, buildSearchRunCommand(scriptName, retryToken));
+        await cdp.press('Enter');
+        const retried = await waitForSentinels(cdp, ctx.id, retryToken, options.timeoutMs);
+        if (retried.status === 'ok') {
+          const marker = parseRunMarker(retried.output);
+          return { kind: 'ok', output: retried.output, logName: marker.logName, fullChars: marker.fullChars };
+        }
+        return { kind: 'timeout', output: retried.output };
+      }
+      const marker = parseRunMarker(result.output);
+      return { kind: 'ok', output: result.output, logName: marker.logName, fullChars: marker.fullChars };
+    }
     return { kind: 'timeout', output: result.output };
   } finally {
     cdp.close();
   }
 }
-
