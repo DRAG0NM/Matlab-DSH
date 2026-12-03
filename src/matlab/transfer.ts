@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { MatlabError } from './errors.js';
-import { ensureIde, ensureIdeStructure, openOnlineSession, READ_WINDOW, type SessionConnection } from './session.js';
+import { ensureIde, openOnlineSession, READ_WINDOW, waitForIdeReady, type SessionConnection } from './session.js';
 import { ensureCleanCommandLine, focusCommandWindow, typeAndVerify } from './run.js';
 
 /** 回读参数。 */
@@ -190,7 +190,7 @@ export function defaultArtifactDir(): string {
 async function openReadySession(connection: SessionConnection | undefined) {
   const session = await openOnlineSession(connection ?? {});
   await ensureIde(session);
-  await ensureIdeStructure(session);
+  await waitForIdeReady(session);
   return session;
 }
 

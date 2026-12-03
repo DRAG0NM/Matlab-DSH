@@ -46,12 +46,14 @@ export {
   buildHashFromUrl,
   ensureIde,
   ensureIdeStructure,
+  isIdeReady,
   missingStructures,
   openOnlineSession,
   readIdeStructure,
   readIdeUrl,
   readPageFacts,
   resolveConnection,
+  waitForIdeReady,
 } from './matlab/session.js';
 export type { IdeStructure, OnlineSession, ResolvedConnection, SessionConnection } from './matlab/session.js';
 

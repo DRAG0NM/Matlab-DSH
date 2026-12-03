@@ -4,9 +4,26 @@ import test from 'node:test';
 import {
   blockingStructures,
   buildHashFromUrl,
+  isIdeReady,
   missingStructures,
   resolveConnection,
+  waitForIdeReady,
 } from '../src/matlab/session.js';
+
+const ready = { commandWindow: true, commandWindowView: true, liveOutput: false };
+
+/** 伪造一个只实现 eval 的 cdp，用于测试轮询逻辑。 */
+function fakeSession(structureSequence: unknown[]) {
+  let index = 0;
+  const cdp = {
+    eval: async () => {
+      const value = structureSequence[Math.min(index, structureSequence.length - 1)];
+      index += 1;
+      return JSON.stringify(value);
+    },
+  };
+  return { cdp, ide: { id: 1 } } as never;
+}
 
 test('buildHashFromUrl：从 IDE iframe URL 里取构建哈希', () => {
   const url =
@@ -50,4 +67,28 @@ test('blockingStructures：执行必需项只含输入区与窗口文本区', ()
     ['命令行窗口文本区（.commandWindowView）'],
   );
   assert.deepEqual(blockingStructures({ commandWindow: true, commandWindowView: true, liveOutput: false }), []);
+});
+
+test('isIdeReady：输入区与窗口文本区都在才算就绪', () => {
+  assert.equal(isIdeReady(null), false);
+  assert.equal(isIdeReady(ready), true);
+  assert.equal(isIdeReady({ ...ready, commandWindowView: false }), false);
+});
+
+test('waitForIdeReady：结构晚一拍出现时继续等待', async () => {
+  const session = fakeSession([
+    { commandWindow: false, commandWindowView: false, liveOutput: false },
+    { commandWindow: true, commandWindowView: false, liveOutput: false },
+    ready,
+  ]);
+  const structure = await waitForIdeReady(session, 2000);
+  assert.deepEqual(structure, ready);
+});
+
+test('waitForIdeReady：超时仍不齐时抛带错误码的结构错误', async () => {
+  const session = fakeSession([{ commandWindow: false, commandWindowView: false, liveOutput: false }]);
+  await assert.rejects(
+    () => waitForIdeReady(session, 300),
+    (error: unknown) => (error as { code?: string }).code === 'ui-changed' && /页面结构和已验证版本不一致/.test((error as Error).message),
+  );
 });

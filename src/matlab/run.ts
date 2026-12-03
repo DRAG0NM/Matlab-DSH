@@ -34,8 +34,9 @@ import {
   CMD_WINDOW,
   READ_WINDOW,
   ensureIde,
-  ensureIdeStructure,
+  isIdeReady,
   openOnlineSession,
+  waitForIdeReady,
   type SessionConnection,
 } from './session.js';
 
@@ -76,6 +77,28 @@ export interface SentinelWaitTimeout {
 export type SentinelWaitResult = SentinelWaitOk | SentinelWaitTimeout;
 
 const UPLOAD_INPUT = '#fileupload';
+
+/**
+ * 等上传控件就绪。
+ *
+ * 刚打开 IDE 或页面刚重连时，命令行结构已出现但 `#fileupload` 还没挂载，
+ * 直接上传会失败；这里轮询几秒，超时才报可行动错误。
+ */
+async function waitForUploadInput(cdp: Cdp, ctxId: number, timeoutMs = 6000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const present = await cdp
+      .eval(`!!document.querySelector(${JSON.stringify(UPLOAD_INPUT)})`, ctxId)
+      .catch(() => false);
+    if (present === true) return;
+    await sleep(250);
+  }
+  throw new MatlabError(
+    'ui-changed',
+    'IDE 里找不到文件上传控件（#fileupload）。',
+    '刷新 MATLAB Online 页面并重新进入 IDE 后重试。',
+  );
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -346,7 +369,7 @@ export async function runRemote(
   const cdp = session.cdp;
   try {
     const ctx = await ensureIde(session);
-    await ensureIdeStructure(session);
+    await waitForIdeReady(session);
 
     await focusCommandWindow(cdp, ctx.id);
     await ensureCleanCommandLine(cdp, ctx.id);
@@ -409,6 +432,7 @@ export async function runRemote(
       ...(scriptPath ? [scriptPath] : []),
     ];
     const files = [...new Set(uploadList)];
+    await waitForUploadInput(cdp, ctx.id);
     await cdp.setFileInput(UPLOAD_INPUT, files, ctx.id);
     await sleep(2200); // 等 Drive 落盘
 

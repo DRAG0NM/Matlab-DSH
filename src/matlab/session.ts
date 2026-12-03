@@ -279,3 +279,34 @@ export async function ensureIdeStructure(session: OnlineSession): Promise<IdeStr
   if (missing.length) throw structureError(missing);
   return structure;
 }
+
+/** 结构是否已满足执行（纯函数，便于测试）。 */
+export function isIdeReady(structure: IdeStructure | null): boolean {
+  return !!structure && blockingStructures(structure).length === 0;
+}
+
+/**
+ * 等 IDE 真正可执行。
+ *
+ * 实测：刚点开 IDE 时命令行结构已经出现，但文件上传控件等部件还会晚几秒挂载，
+ * 此时直接上传会报 "file input selector did not resolve"。这里多等一会儿，
+ * 超时仍不 ready 才报错。
+ */
+export async function waitForIdeReady(session: OnlineSession, timeoutMs = 10000): Promise<IdeStructure> {
+  const deadline = Date.now() + timeoutMs;
+  let structure = await readIdeStructure(session);
+  while (!isIdeReady(structure) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    structure = await readIdeStructure(session);
+  }
+  if (!structure) {
+    throw new MatlabError(
+      'ui-changed',
+      '无法读取 MATLAB Online IDE 的页面结构。',
+      '刷新 MATLAB Online 页面后重试。',
+    );
+  }
+  const missing = blockingStructures(structure);
+  if (missing.length) throw structureError(missing);
+  return structure;
+}
