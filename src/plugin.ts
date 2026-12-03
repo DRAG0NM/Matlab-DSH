@@ -154,7 +154,9 @@ function formatRunOutcome(outcome: Awaited<ReturnType<typeof runRemote>>, timeou
     let text = body.length ? body : '(MATLAB 执行完成，没有输出)';
     // 命令行窗口只保留约 900 字符滚动区：完整输出比取回的正文长时明确提示。
     if (outcome.kind === 'ok' && outcome.fullChars !== null && outcome.fullChars > text.length + 120) {
-      const logHint = outcome.logName ? `，完整输出已写入 MATLAB Drive 的 ${outcome.logName}` : '';
+      const logHint = outcome.logName
+        ? `，完整输出已写入 MATLAB Drive 的 ${outcome.logName}（可用 matlab_read_file 回读）`
+        : '';
       text += `\n\n（输出已截断：本次只取回命令行窗口末尾 ${text.length} 字符，完整输出 ${outcome.fullChars} 字符${logHint}。）`;
     }
     return text;

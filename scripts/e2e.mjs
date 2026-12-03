@@ -4,12 +4,14 @@
 //
 //   node scripts/e2e.mjs                     # matlab_run: disp(1+1)
 //   node scripts/e2e.mjs run "size(magic(4))"
+//   node scripts/e2e.mjs upload <main.m> [data.csv ...]   # 上传本地脚本与数据后运行
 //   node scripts/e2e.mjs status              # 会话自检（不执行 MATLAB）
 //   node scripts/e2e.mjs status --deep       # 自检 + 只读探针
 //   node scripts/e2e.mjs screenshot          # 导出全部图窗
 //   node scripts/e2e.mjs screenshot 2        # 只导出第 2 个图窗
+//   node scripts/e2e.mjs read out.csv        # 回读 MATLAB Drive 文件
 //
-// 需要：本机 Edge 已开调试端口；run/screenshot/status --deep 还需要 MATLAB Online 已登录并停在就绪状态。
+// 需要：本机 Edge 已开调试端口；除 status 外的目标还需要 MATLAB Online 已登录并停在就绪状态。
 
 import { apply } from '../lib/plugin.js'
 

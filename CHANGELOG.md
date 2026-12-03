@@ -5,6 +5,10 @@
 
 ## [未发布]
 
+### 改进
+- `matlab_run` 输出截断提示补上「可用 `matlab_read_file` 回读完整日志」
+- `scripts/e2e.mjs` 用法注释补齐 upload / read 目标
+
 ### 计划中
 - `v0.4`（路线图）：本地后端（`matlab -batch` / Octave），Online 降为可选
 
