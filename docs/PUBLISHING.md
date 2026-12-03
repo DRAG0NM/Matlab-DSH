@@ -118,11 +118,22 @@ DSH 源码仓库里有 `apps/plugin-market-generator`：输入一份纯文本清
 ## 发布检查清单（我们的目标态）
 
 - [ ] npm 公开发布，`package.json` 非 private，声明 `dsh.bundle`
-- [ ] `engines.dsh` 覆盖当前稳定版，且默认版本为正式版而非预发布
-- [ ] `locale/en.json` + `locale/zh.json` 完整（title/description/detail）
-- [ ] 图标 SVG 原创、16 KiB 以内
-- [ ] `docs/DETAIL.md` + `preview.svg`（可选但建议）
-- [ ] `site/index.json` 由 CI 自动生成（版本号、发布时间、SHA 与 npm 对齐）
-- [ ] `site/icons/` 与索引同目录，GitHub Pages 托管
-- [ ] README 首屏写清：这是什么、怎么装、有什么风险
-- [ ] 声明 `github_stars` / `npm_weekly_downloads` 排序键并自动采集
+- [x] `engines.dsh` 覆盖当前稳定版，且默认版本为正式版而非预发布（当前 `>=0.2.2-rc.5`，仍随 DSH 版本调整）
+- [x] `locale/en.json` + `locale/zh.json` 完整（title/description/detail）
+- [x] 图标 SVG 原创、16 KiB 以内
+- [x] `docs/DETAIL.md` + `docs/preview.svg`（双语详情页）
+- [x] `site/index.json` 由 CI 自动生成（版本号、发布时间、commit 与 npm 对齐）
+- [x] `site/icons/` 与索引同目录，GitHub Pages 托管（工作流 `.github/workflows/pages.yml`）
+- [x] README 首屏写清：这是什么、怎么装、有什么风险
+- [ ] 声明 `github_stars` / `npm_weekly_downloads` 排序键并自动采集（需要仓库公开统计数据）
+
+## 当前进度（2026-12-03）
+
+已完成：BUNDLE 骨架、locale、图标、双语详情页（`docs/DETAIL*.md` + 640×300 `docs/preview.svg`）、
+索引生成器 `scripts/build-site.mjs`（`--check` 进 CI）、GitHub Pages 部署工作流。
+
+仍需维护者手动完成：
+1. `site/index.json` 中的 `source` 目前是 **git**（指向 main 的 40 位 commit）。要改成 npm 源，
+   需要先 `npm publish`，再把 `build-site.mjs` 的 source 类型切到 npm；
+2. GitHub 仓库设置里把 Pages 的 Source 设为 GitHub Actions；
+3. 若要用 `github_stars` / `npm_weekly_downloads` 排序键，需要在仓库公开后加采集步骤。

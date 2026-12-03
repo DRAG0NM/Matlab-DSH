@@ -6,8 +6,27 @@
 ## [未发布]
 
 ### 计划中
-- `v0.4`：本地后端（`matlab -batch` / Octave），Online 降为可选
-- `v1.0`：双语文档、详情页、索引条目、CI 发布
+- `v0.4`（路线图）：本地后端（`matlab -batch` / Octave），Online 降为可选
+
+## [1.0.0-alpha.0] - 2026-12-03
+
+### 新增
+- **插件详情页**：`docs/DETAIL.md` + `docs/DETAIL.zh.md`（各一张特性图）与
+  `docs/preview.svg`（640×300 自包含、无文字/脚本/动画，亮暗主题都可读）；
+  `locale/en.json` 与 `locale/zh.json` 声明 `meta.detail`
+- **自定义插件索引**：`scripts/build-site.mjs` 由 `package.json` + locale + 当前 git 提交
+  生成 `site/index.json` 与 `site/icons/`（Git source + 40 位 commit + engines），
+  `--check` 校验索引与版本/引擎一致、详情页与预览图符合打包规范
+- **GitHub Pages 工作流**：推送 main 时生成索引并部署 `site/`
+- CI 增加「详情页/预览图/索引一致性」校验，打包清单校验补上详情页与预览图
+
+### 变更
+- 版本 `1.0.0-alpha.0`；README 首页加预览图与详情页入口
+- `docs/PUBLISHING.md` 记录当前发布进度（npm 发布仍需人工执行）
+
+### 待办（发布）
+- `npm publish` 需要维护者 npm 凭据，尚未执行（当前包仍是 `private: true`）
+- GitHub Pages 需在仓库设置里把 Source 设为 GitHub Actions
 
 ## [0.4.1-alpha.0] - 2026-12-03
 

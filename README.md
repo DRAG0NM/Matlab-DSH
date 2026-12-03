@@ -2,10 +2,12 @@
 
 > 让 AI Agent 在你的浏览器里操作 **MATLAB Online** —— 用你自己的登录会话，不碰凭据、不绕访问控制。
 
-**状态：`v0.4.0-alpha`** —— 已可作为 DSH 插件安装，提供 5 个工具：
+**状态：`v1.0.0-alpha`** —— 已可作为 DSH 插件安装，提供 5 个工具：
 `matlab_run`（执行代码）、`matlab_upload_and_run`（上传本地脚本与数据后运行）、
 `matlab_screenshot`（把图窗截图回传给模型）、`matlab_read_file`（把 MATLAB Drive 里的产物读回本地）、
-`matlab_session_status`（会话自检）。
+`matlab_session_status`（会话自检）。插件详情页与自定义索引已就绪（`site/index.json`）。
+
+![插件预览](docs/preview.svg)
 
 ## 为什么做这个
 
@@ -106,6 +108,7 @@ DSH → 插件 → 添加插件 → 选择本目录
 - **[docs/FINDINGS.md](docs/FINDINGS.md)** — MATLAB Online 页面结构与 CDP 协议实测事实
 - **[docs/PUBLISHING.md](docs/PUBLISHING.md)** — DSH 插件如何分发、如何被更多人看到（官方索引机制）
 - **[docs/PRIOR-ART.md](docs/PRIOR-ART.md)** — 官方与第三方同类项目调研，以及本项目为何只做 MATLAB Online
+- **[docs/DETAIL.md](docs/DETAIL.md)** / **[docs/DETAIL.zh.md](docs/DETAIL.zh.md)** — 插件详情页（仅一张特性图）
 
 ## 安全边界（设计红线，不可协商）
 
