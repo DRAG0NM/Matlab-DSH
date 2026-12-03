@@ -66,6 +66,7 @@ export type { ServerProbe, SessionState, SessionStatus } from './matlab/status.j
 export {
   buildRawCommand,
   buildSearchRunCommand,
+  ensureCleanCommandLine,
   extractSentinelOutput,
   focusCommandWindow,
   looksLikeMissingHelper,
@@ -74,6 +75,7 @@ export {
   parseRunMarker,
   runRemote,
   sentinelMarks,
+  typeAndVerify,
   waitForSentinels,
 } from './matlab/run.js';
 export type {
@@ -100,3 +102,15 @@ export type {
 
 export { captureFigures, captureLimitNote, figureFileName } from './matlab/screenshot.js';
 export type { CaptureOptions, CaptureResult, CapturedFigure } from './matlab/screenshot.js';
+
+export {
+  buildReadCommand,
+  decodeReadResult,
+  defaultArtifactDir,
+  parseReadWindow,
+  prepareReadHelper,
+  readChecksum,
+  readRemoteFile,
+  safeLocalName,
+} from './matlab/transfer.js';
+export type { ParsedRead, ReadBlock, ReadRemoteOptions, ReadRemoteResult } from './matlab/transfer.js';

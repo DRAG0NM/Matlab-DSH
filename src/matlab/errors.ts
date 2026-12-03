@@ -34,6 +34,8 @@ export type MatlabErrorCode =
   | 'download-failed'
   /** 上传的脚本/helper 没到 MATLAB 能找到的位置。 */
   | 'upload-failed'
+  /** 从 MATLAB Drive 回读文件失败（不存在/过大/内容不完整）。 */
+  | 'read-failed'
   /** 连接建立后收集执行上下文等环节失败。 */
   | 'connect-failed'
   /** 未归类的失败。 */

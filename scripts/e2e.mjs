@@ -36,7 +36,12 @@ if (!tools.size) {
 console.log(`registered tools: ${[...tools.keys()].join(', ')}`)
 
 const [toolName = 'run', ...rest] = process.argv.slice(2)
-const TOOL_NAMES = { run: 'matlab_run', status: 'matlab_session_status', screenshot: 'matlab_screenshot' }
+const TOOL_NAMES = {
+  run: 'matlab_run',
+  status: 'matlab_session_status',
+  screenshot: 'matlab_screenshot',
+  read: 'matlab_read_file',
+}
 const tool = tools.get(TOOL_NAMES[toolName])
 if (!tool) {
   console.error(`FAIL: 没有注册工具 ${TOOL_NAMES[toolName] ?? toolName}`)
@@ -47,24 +52,20 @@ const controller = new AbortController()
 const exec = { signal: controller.signal }
 
 try {
-  let value
-  if (toolName === 'run') {
-    value = await tool.execute({ code: rest[0] || 'disp(1+1)' }, exec)
-  } else if (toolName === 'status') {
-    value = await tool.execute({ deep: rest.includes('--deep') }, exec)
-  } else if (toolName === 'screenshot') {
-    value = await tool.execute(rest[0] ? { figure: Number(rest[0]) } : {}, exec)
-  } else {
+  let args
+  if (toolName === 'run') args = { code: rest[0] || 'disp(1+1)' }
+  else if (toolName === 'status') args = { deep: rest.includes('--deep') }
+  else if (toolName === 'screenshot') args = rest[0] ? { figure: Number(rest[0]) } : {}
+  else if (toolName === 'read') args = rest[1] ? { path: rest[0], timeoutSeconds: Number(rest[1]) } : { path: rest[0] }
+  else {
     console.error(`不支持的验收目标：${toolName}`)
     process.exit(2)
   }
+  const value = await tool.execute(args, exec)
   console.log('--- 输出 ---')
   console.log(typeof value === 'string' ? value : JSON.stringify(value, null, 2))
   // 渲染一次，确认 render 不会在真实返回值上抛错
-  const rendered = tool.output.render(
-    toolName === 'run' ? { code: rest[0] || 'disp(1+1)' } : toolName === 'status' ? { deep: rest.includes('--deep') } : rest[0] ? { figure: Number(rest[0]) } : {},
-    value,
-  )
+  const rendered = tool.output.render(args, value)
   console.log('--- 渲染块 ---')
   console.log(JSON.stringify(rendered.map((block) => block.type)))
   console.log('--- e2e 通过 ---')

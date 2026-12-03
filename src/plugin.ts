@@ -25,6 +25,7 @@ import { MatlabError, formatError, timeoutError } from './matlab/errors.js'
 import { looksLikeMissingHelper, runRemote } from './matlab/run.js'
 import { captureFigures, type CapturedFigure } from './matlab/screenshot.js'
 import { formatStatus, probeSession, type SessionState } from './matlab/status.js'
+import { readRemoteFile } from './matlab/transfer.js'
 
 export const name = 'dsh-matlab-online'
 export const inject = ['tools']
@@ -293,8 +294,7 @@ export function apply(ctx: Context, config: ToolConfig) {
 
   ctx.tools.register(
     defineTool({
-      name: 'matlab_screenshot',
-      description:
+      name: 'matlab_screenshot',      description:
         'Capture the figure windows open in the user\'s MATLAB Online session as PNG images and return them with the ' +
         'result, so plots and waveforms can be inspected directly. Each figure\'s on-screen rendering is exported at ' +
         'device-pixel resolution exactly as the user sees it; this is much faster than exporting from MATLAB. Call this ' +
@@ -389,6 +389,76 @@ export function apply(ctx: Context, config: ToolConfig) {
             height: figure.height,
           })),
           images,
+          note: notes.join('\n'),
+        };
+      },
+    }),
+  )
+
+  ctx.tools.register(
+    defineTool({
+      name: 'matlab_read_file',
+      description:
+        'Read one file from the user\'s MATLAB Drive back to the local machine. Use it to retrieve data a run produced ' +
+        '(CSV/JSON/text/LOG). UTF-8 text is returned inline (long text truncated with a note); non-text bytes are saved ' +
+        'locally and only the path is returned. Small files come back in seconds; it is meant for artifacts up to a few ' +
+        'hundred KB, not for large binaries. The remote path must be plain ASCII.',
+      parameters: {
+        path: {
+          type: 'string' as const,
+          required: true as const,
+          description: 'Path in MATLAB Drive, absolute (e.g. /MATLAB Drive/out.csv) or relative to the current folder. Must be ASCII.',
+        },
+        timeoutSeconds: {
+          type: 'number' as const,
+          description: 'Overrides the read timeout (default 180). Larger files take longer because data is streamed through the command window.',
+        },
+      },
+      output: {
+        schema: {
+          type: 'object' as const,
+          additionalProperties: false,
+          properties: {
+            savedPath: { type: 'string' as const, required: true as const, description: 'Local copy on the user\'s machine.' },
+            remotePath: { type: 'string' as const, required: true as const },
+            bytes: { type: 'number' as const, required: true as const },
+            text: { type: 'string' as const, required: true as const, description: 'UTF-8 content when it is text; empty otherwise.' },
+            note: { type: 'string' as const, required: true as const },
+          },
+        },
+        render: (_args, value) => {
+          const lines = [`已回读 ${value.remotePath}（${value.bytes} 字节）→ ${value.savedPath}`];
+          if (value.note) lines.push(value.note);
+          if (value.text) lines.push('--- 文件内容 ---', value.text);
+          return [{ type: 'text' as const, text: lines.join('\n') }];
+        },
+      },
+      async execute(args) {
+        const timeoutMs = Math.max(30, args.timeoutSeconds ?? 180) * 1000;
+        let result;
+        try {
+          result = await readRemoteFile({ remotePath: args.path, connection, timeoutMs });
+        } catch (error) {
+          throw new Error(formatError(error));
+        }
+        const notes: string[] = [];
+        if (result.attempts > 1) notes.push(`完整性校验重试了 ${result.attempts - 1} 次。`);
+        let text = '';
+        try {
+          text = new TextDecoder('utf-8', { fatal: true }).decode(result.data);
+        } catch {
+          notes.push(`文件不是 UTF-8 文本（${result.data.length} 字节），只返回本地保存路径。`);
+        }
+        const TEXT_LIMIT = 60000;
+        if (text.length > TEXT_LIMIT) {
+          text = text.slice(0, TEXT_LIMIT);
+          notes.push(`文本较长，只回传前 ${TEXT_LIMIT} 字符；完整文件已保存到 ${result.savedPath}。`);
+        }
+        return {
+          savedPath: result.savedPath,
+          remotePath: args.path,
+          bytes: result.data.length,
+          text,
           note: notes.join('\n'),
         };
       },

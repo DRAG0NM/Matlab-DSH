@@ -44,8 +44,9 @@
 |---|---|---|---|
 | `matlab_run` | `code`, `timeoutSeconds?` | 文本输出 + 截断提示 | ✅ v0.2 |
 | `matlab_screenshot` | `figure?` | PNG 文件路径 + 图片块（模型支持图像时） | ✅ v0.3 |
+| `matlab_read_file` | `path`, `timeoutSeconds?` | 文本内联 + 本地保存路径（二进制只给路径） | ✅ v0.5 阶段一 |
 | `matlab_session_status` | `deep?` | 状态 / 构建哈希 / 结构检查 / 可选 pwd+版本+工具箱 | ✅ v0.3 |
-| `matlab_upload_and_run` | 本地 `.m` 路径列表 | 上传后的执行输出 + 产物清单 | 路线图 v0.5 |
+| `matlab_upload_and_run` | 本地文件路径列表、`main` | 上传后的执行输出 + 产物清单 | 路线图 v0.5 阶段二 |
 
 设计原则：**执行类工具一次调用返回完整可判断的结果**，不要让模型用 4-5 次调用拼一次执行
 （当前原型的往返成本就是教训）。
@@ -69,6 +70,7 @@
 | `screenshot-failed` | 图窗 canvas 导出失败 | 改用 exportgraphics 或重试 |
 | `download-failed` | Files 面板下载产物失败 | 产物收集按 v0.5 实测结论另做 |
 | `upload-failed` | 脚本/helper 没到 MATLAB 能找到的位置 | 刷新页面重进 IDE 后重试 |
+| `read-failed` | 回读 Drive 文件失败（不存在/超上限/不完整） | 检查路径是否纯 ASCII；拆小文件或手动下载 |
 | `connect-failed` | 连上但收集执行上下文失败 | 刷新页面后重试 |
 
 ## 自检（专业性的关键）
@@ -99,6 +101,23 @@ fprintf('\n<<<DSH:END:%TOKEN%>>>\n');
 - 上传落点跟随 Files 面板当前目录，可能与 `pwd` 漂移：执行"脚本未找到"时
   用一次 `dir('**/…')` 检索副本并重试（脚本从未执行，不会重复副作用）。
 
+### 产物回读协议（v0.5 阶段一）
+
+Files 面板下载不可靠（见 FINDINGS §12），改用命令行窗口当数据通道：
+
+```text
+[DSH:RD:<tok>:<序号>:<字节数>]<base64>
+[DSH:RD:<tok>:total]<总字节数>:<字节和 mod 2^31-1>
+[DSH:RD:<tok>:end]
+```
+
+- helper 每次用唯一名字（文件名=函数名），避免「替换文件」对话框与旧副本；
+- MATLAB 每块停 `pause(k)` 秒，驱动器 50ms 轮询窗口、累积所有看到的块；
+- 本地校验「块序号连续 + 每块长度 + 总长度 + 校验和」，任一不符就换新 token
+  整次重读（重读逐步放慢块间隔），最多 3 次；
+- 速度约 1.5–2 KB/s（受命令行窗口滚动区限制），单文件上限 256KB；
+- 远程路径必须纯 ASCII（命令行走键盘逐字符输入）。
+
 ## 安全边界
 
 1. 只连 **localhost** 的 CDP 端口，且端口由用户自己启动的浏览器创建；
@@ -116,7 +135,7 @@ fprintf('\n<<<DSH:END:%TOKEN%>>>\n');
 | `v0.2` ✅ | DSH bundle 骨架 + locale + 图标 + `matlab_run` 单工具（已安装验证） |
 | `v0.3` ✅ | `matlab_screenshot`（canvas 截图回传）+ `matlab_session_status` 自检 + 错误模型 + 输出截断提示（实测通过） |
 | `v0.4` | 本地后端（`matlab -batch` / Octave），Online 降为可选 |
-| `v0.5` | 文件上传/下载、产物收集（需处理 Files 面板与上传落点漂移） |
+| `v0.5` | 产物收集：`matlab_read_file`（✅ 阶段一，分块回读 + 校验和）；`matlab_upload_and_run`（进行中） |
 | `v1.0` | 双语文档、详情页、索引条目、CI 发布 |
 
 ## 未决问题

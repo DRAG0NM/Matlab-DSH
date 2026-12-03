@@ -2,9 +2,10 @@
 
 > 让 AI Agent 在你的浏览器里操作 **MATLAB Online** —— 用你自己的登录会话，不碰凭据、不绕访问控制。
 
-**状态：`v0.3.0-alpha`** —— 已可作为 DSH 插件安装，提供 3 个工具：
+**状态：`v0.3.1-alpha`** —— 已可作为 DSH 插件安装，提供 4 个工具：
 `matlab_run`（执行代码）、`matlab_screenshot`（把图窗截图回传给模型）、
-`matlab_session_status`（会话自检）。本地后端、产物下载仍在路线图上。
+`matlab_read_file`（把 MATLAB Drive 里的产物读回本地）、
+`matlab_session_status`（会话自检）。本地后端、上传本地脚本仍在路线图上。
 
 ## 为什么做这个
 
@@ -60,6 +61,7 @@ DSH → 插件 → 添加插件 → 选择本目录
 |---|---|
 | `matlab_run` | 把 MATLAB 代码送进 MATLAB Online 命令行并返回输出；`timeoutSeconds` 可按次覆盖 |
 | `matlab_screenshot` | 直接导出打开着的图窗 canvas（设备像素、所见即所得），随工具结果回传图片 |
+| `matlab_read_file` | 把 MATLAB Drive 里的文件读回本地：UTF-8 文本直接内联返回（超长截断），二进制保存到本地并返回路径；单文件上限 256KB，路径需纯 ASCII |
 | `matlab_session_status` | 只读自检：是否登录、是否已进 IDE、构建哈希、关键结构是否齐全；`deep: true` 时附带 pwd / 版本 / 工具箱授权 |
 
 失败语义：每个失败都带稳定错误码和「下一步」建议（`needs-login` / `ide-closed` /
@@ -84,7 +86,8 @@ DSH → 插件 → 添加插件 → 选择本目录
 | 读取输出 | ✅ 短输出、多行输出均准确取回 |
 | 会话自检 | ✅ 未登录 / 已登录未进 IDE / 就绪三态识别，构建哈希 `R427387d161` 已验证 |
 | 图窗截图 | ✅ 两个图窗逐张导出，770×800 设备像素，所见即所得 |
-| 错误路径 | ✅ 未登录、无图窗、序号越界都返回带「下一步」的错误码 |
+| 产物回读 | ✅ 文本/二进制文件经命令行窗口分块回传 + 校验和验证；20KB 文件约 23s，字节级一致 |
+| 错误路径 | ✅ 未登录、无图窗、序号越界、文件不存在/过大/非 ASCII 路径都返回带「下一步」的错误码 |
 
 图窗截图不经过 `exportgraphics` 与文件下载：IDE 里每个图窗就是一个
 `.figureContentPane` + `<canvas>`，直接遍历面板导出 `canvas.toDataURL('image/png')`

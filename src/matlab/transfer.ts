@@ -1,0 +1,295 @@
+/**
+ * MATLAB Drive → 本地 的文件回传通道。
+ *
+ * 为什么不能用「Files 面板右键下载」：实测面板目录与上传落点会漂移、后台页面会
+ * 停更（docs/FINDINGS.md §12），下载链路不可靠。这里改用一条**不依赖 UI 状态**
+ * 的通道：MATLAB 侧把文件按块 base64 打到命令行窗口，驱动器边打边读，最后用
+ * 「总字节数 + 字节和」在本地校验，不完整就整次重读。
+ *
+ * 速度量级：约 1.5–2 KB/s（20KB 文件 ~13s），所以只适合中小产物的快速取回；
+ * 超大文件应让用户手动从 MATLAB Drive 下载。
+ *
+ * 关键细节：
+ *   - helper 函数名带唯一 token（文件名随之变化），避免「替换文件」对话框和旧副本；
+ *   - helper 上传后按递归 dir 检索 + 最新 mtime 定位，兼容上传落点漂移；
+ *   - 命令行走文本输入，远程路径必须是纯 ASCII（中文路径会给出可行动的错误）。
+ */
+
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { MatlabError } from './errors.js';
+import { ensureIde, ensureIdeStructure, openOnlineSession, READ_WINDOW, type SessionConnection } from './session.js';
+import { ensureCleanCommandLine, focusCommandWindow, typeAndVerify } from './run.js';
+
+/** 回读参数。 */
+export interface ReadRemoteOptions {
+  /** MATLAB Drive 里的路径（绝对路径或相对当前文件夹）。必须是纯 ASCII。 */
+  remotePath: string;
+  connection?: SessionConnection;
+  outDir?: string;
+  /** 整体超时（含上传与最多 3 次重读），默认 180s。 */
+  timeoutMs?: number;
+  /** 允许回读的最大字节数，默认 256KB。 */
+  maxBytes?: number;
+}
+
+/** 回读结果。 */
+export interface ReadRemoteResult {
+  data: Buffer;
+  /** 实际重读次数（1 表示一次成功）。 */
+  attempts: number;
+  /** 本地保存路径。 */
+  savedPath: string;
+}
+
+/** 一条回读块。 */
+export interface ReadBlock {
+  len: number;
+  payload: string;
+}
+
+/** 从命令行窗口文本里累积解析出的回读状态。 */
+export interface ParsedRead {
+  blocks: Map<number, ReadBlock>;
+  total: number | null;
+  checksum: number | null;
+  error: string | null;
+  done: boolean;
+}
+
+const HELPER_TEMPLATE = fileURLToPath(new URL('../../matlab/dsh_readfile.m', import.meta.url));
+const DEFAULT_MAX_BYTES = 256 * 1024;
+const DEFAULT_TIMEOUT_MS = 180_000;
+const BLOCK_BYTES = 256;
+const POLL_MS = 50;
+/** 每轮重读的块间隔（秒）：校验失败时放慢一点，降低漏块概率。 */
+const ATTEMPT_PAUSES = [0.18, 0.28, 0.4];
+const MAX_ATTEMPTS = ATTEMPT_PAUSES.length;
+
+const CHECKSUM_MOD = 2147483647;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function randomToken(): string {
+  return Math.random().toString(36).slice(2, 8);
+}
+
+/** 校验和：字节和 mod (2^31-1)，与 matlab/dsh_readfile.m 保持一致。 */
+export function readChecksum(data: Buffer): number {
+  let sum = 0;
+  for (const byte of data) sum += byte;
+  return sum % CHECKSUM_MOD;
+}
+
+/** 把 helper 模板改造成带唯一函数名的版本（文件名必须与函数名一致）。 */
+export function prepareReadHelper(template: string, functionName: string): string {
+  const patched = template.replace('function dsh_readfile(', `function ${functionName}(`);
+  if (patched === template) throw new Error('dsh_readfile.m 模板缺少 function dsh_readfile( 声明');
+  return patched;
+}
+
+/** 构造读取命令：按最新 mtime 找到刚上传的 helper，addpath 后调用。 */
+export function buildReadCommand(
+  functionName: string,
+  remotePath: string,
+  token: string,
+  options: { maxBytes: number; blockBytes: number; pauseSeconds: number },
+): string {
+  const escaped = remotePath.replace(/'/g, "''");
+  return [
+    'clc',
+    `r = dir('**/${functionName}.m')`,
+    `[~, i] = max([r.datenum])`,
+    `addpath(r(i).folder, '-begin')`,
+    `${functionName}('${escaped}', '${token}', ${options.blockBytes}, ${options.pauseSeconds}, ${options.maxBytes})`,
+  ].join('; ');
+}
+
+/** 解析一行命令行输出，累积到 ParsedRead（纯函数，便于单测）。 */
+export function parseReadWindow(text: string, token: string, into?: ParsedRead): ParsedRead {
+  const state: ParsedRead = into ?? { blocks: new Map(), total: null, checksum: null, error: null, done: false };
+  const prefix = `[DSH:RD:${token}:`;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const index = rawLine.indexOf(prefix);
+    if (index < 0) continue;
+    const line = rawLine.slice(index);
+    const block = /^\[DSH:RD:[^:]+:(\d{4}):(\d+)\](.*)$/.exec(line);
+    if (block) {
+      const number = Number(block[1]);
+      const len = Number(block[2]);
+      const payload = block[3];
+      // 同一块可能被重复看到：保留最完整的一份。
+      const known = state.blocks.get(number);
+      if (!known || known.payload.length < payload.length) state.blocks.set(number, { len, payload });
+      continue;
+    }
+    const total = /^\[DSH:RD:[^:]+:total\](\d+):(\d+)\s*$/.exec(line);
+    if (total) {
+      state.total = Number(total[1]);
+      state.checksum = Number(total[2]);
+      continue;
+    }
+    const error = /^\[DSH:RD:[^:]+:error\](.*)$/.exec(line);
+    if (error) {
+      state.error = error[1].trim();
+      state.done = true;
+      continue;
+    }
+    if (line.startsWith(`[DSH:RD:${token}:end]`)) state.done = true;
+  }
+  return state;
+}
+
+/**
+ * 校验并组装回读结果；不完整时返回 null（调用方重读）。
+ * 校验三项：块序号连续、每块解码后长度与声明一致、总长度与校验和一致。
+ */
+export function decodeReadResult(state: ParsedRead): Buffer | null {
+  if (state.error || state.total === null || state.checksum === null) return null;
+  const total = state.total;
+  const indices = [...state.blocks.keys()].sort((a, b) => a - b);
+  if (total === 0) {
+    if (indices.length !== 0) return null;
+    return readChecksum(Buffer.alloc(0)) === state.checksum ? Buffer.alloc(0) : null;
+  }
+  if (!indices.length) return null;
+  if (indices[0] !== 1) return null;
+  if (indices[indices.length - 1] !== indices.length) return null;
+  const parts: Buffer[] = [];
+  for (const index of indices) {
+    const block = state.blocks.get(index);
+    if (!block) return null;
+    const data = Buffer.from(block.payload, 'base64');
+    if (data.length !== block.len) return null;
+    parts.push(data);
+  }
+  const data = Buffer.concat(parts);
+  if (data.length !== total) return null;
+  if (readChecksum(data) !== state.checksum) return null;
+  return data;
+}
+
+/** 文件名安全化（只用于本地保存，保留可读性）。 */
+export function safeLocalName(remotePath: string): string {
+  const leaf = remotePath.split(/[\\/]/).pop() || 'artifact';
+  const cleaned = leaf.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim();
+  return cleaned.length ? cleaned : 'artifact';
+}
+
+/** 回读的默认本地目录。 */
+export function defaultArtifactDir(): string {
+  return join(homedir(), '.dsh', 'browser-lab', 'artifacts');
+}
+
+/** 打开会话并准备（IDE 就绪、结构完整）。 */
+async function openReadySession(connection: SessionConnection | undefined) {
+  const session = await openOnlineSession(connection ?? {});
+  await ensureIde(session);
+  await ensureIdeStructure(session);
+  return session;
+}
+
+/** 上传一个本地文件到 MATLAB Online（落到 Files 面板当前目录）。 */
+async function uploadFile(session: Awaited<ReturnType<typeof openReadySession>>, localPath: string): Promise<void> {
+  if (!session.ide) throw new MatlabError('needs-login', 'MATLAB Online IDE 未就绪。', '打开 MATLAB Online 后重试。');
+  await session.cdp.setFileInput('#fileupload', [localPath], session.ide.id);
+  await sleep(1800);
+}
+
+/** 等待命令行窗口出现回读结束标记，边读边累积块。 */
+async function collectRead(
+  session: Awaited<ReturnType<typeof openReadySession>>,
+  token: string,
+  timeoutMs: number,
+): Promise<ParsedRead> {
+  const ide = session.ide;
+  if (!ide) throw new MatlabError('needs-login', 'MATLAB Online IDE 未就绪。', '打开 MATLAB Online 后重试。');
+  const deadline = Date.now() + timeoutMs;
+  const state: ParsedRead = { blocks: new Map(), total: null, checksum: null, error: null, done: false };
+  while (Date.now() < deadline) {
+    const text = await session.cdp.eval(READ_WINDOW, ide.id).catch(() => null);
+    if (typeof text === 'string') parseReadWindow(text, token, state);
+    if (state.done) return state;
+    await sleep(POLL_MS);
+  }
+  return state;
+}
+
+/**
+ * 从 MATLAB Online 回读一个文件到本地。
+ *
+ * @throws MatlabError `read-failed`（含「文件不存在」「超过上限」「内容不完整」）
+ */
+export async function readRemoteFile(options: ReadRemoteOptions): Promise<ReadRemoteResult> {
+  if (!/^[\x20-\x7e]+$/.test(options.remotePath)) {
+    throw new MatlabError(
+      'read-failed',
+      `远程路径含非 ASCII 字符，无法逐字符敲进 MATLAB 命令行：${options.remotePath}`,
+      '先用 matlab_run 把文件 copyfile 到纯 ASCII 文件名（例如 out.csv），再读取。',
+    );
+  }
+  const connection = options.connection ?? {};
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const session = await openReadySession(connection);
+  const ide = session.ide;
+  if (!ide) throw new MatlabError('needs-login', 'MATLAB Online IDE 未就绪。', '打开 MATLAB Online 后重试。');
+  try {
+    const helperName = `dsh_readfile_${randomToken()}`;
+    const template = await readFile(HELPER_TEMPLATE, 'utf8');
+    const helperPath = join(tmpdir(), `${helperName}.m`);
+    await writeFile(helperPath, prepareReadHelper(template, helperName), 'utf8');
+    try {
+      await uploadFile(session, helperPath);
+    } finally {
+      await rm(helperPath, { force: true });
+    }
+
+    const deadline = Date.now() + timeoutMs;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+      if (Date.now() > deadline) break;
+      const token = randomToken();
+      const command = buildReadCommand(helperName, options.remotePath, token, {
+        maxBytes,
+        blockBytes: BLOCK_BYTES,
+        pauseSeconds: ATTEMPT_PAUSES[attempt - 1],
+      });
+      await focusCommandWindow(session.cdp, ide.id);
+      await ensureCleanCommandLine(session.cdp, ide.id);
+      await typeAndVerify(session.cdp, ide.id, command);
+      await session.cdp.press('Enter');
+
+      const state = await collectRead(session, token, Math.max(10_000, deadline - Date.now()));
+      if (state.error) {
+        throw new MatlabError(
+          'read-failed',
+          `MATLAB 侧读取失败：${state.error}`,
+          '确认文件在当前文件夹或 /MATLAB Drive 里；路径必须是纯 ASCII。',
+        );
+      }
+      const data = decodeReadResult(state);
+      if (data) {
+        const dir = options.outDir ?? defaultArtifactDir();
+        await mkdir(dir, { recursive: true });
+        const savedPath = join(dir, safeLocalName(options.remotePath));
+        await writeFile(savedPath, data);
+        return { data, attempts: attempt, savedPath };
+      }
+      // 未收全：清屏后换新 token 重读（块间隔逐次放慢）。
+      await session.cdp.eval('clc', ide.id).catch(() => null);
+      await sleep(300);
+    }
+    throw new MatlabError(
+      'read-failed',
+      `回读 ${options.remotePath} 时没有收齐全部数据（${MAX_ATTEMPTS} 次尝试）。`,
+      '页面可能被后台节流导致漏块；保持 Edge 窗口可见、或把文件拆小后重试。',
+    );
+  } finally {
+    session.cdp.close();
+  }
+}

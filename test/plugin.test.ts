@@ -45,9 +45,14 @@ test('Config：默认值与文档一致', () => {
   assert.equal(Config({ cdpPort: 9333 }).cdpPort, 9333);
 });
 
-test('apply()：注册三个工具，名称稳定', () => {
+test('apply()：注册四个工具，名称稳定', () => {
   const tools = registerTools();
-  assert.deepEqual([...tools.keys()].sort(), ['matlab_run', 'matlab_screenshot', 'matlab_session_status']);
+  assert.deepEqual([...tools.keys()].sort(), [
+    'matlab_read_file',
+    'matlab_run',
+    'matlab_screenshot',
+    'matlab_session_status',
+  ]);
 });
 
 test('matlab_run：参数与文本渲染', () => {
@@ -78,6 +83,26 @@ test('matlab_session_status：渲染不依赖界面的结构描述', () => {
   assert.equal(blocks[0].type, 'text');
   assert.match(blocks[0].text ?? '', /状态：就绪/);
   assert.match(blocks[0].text ?? '', /R427387d161（已验证）/);
+});
+
+test('matlab_read_file：参数与「路径 + 内容」渲染', () => {
+  const tool = registerTools().get('matlab_read_file');
+  assert.ok(tool);
+  assert.deepEqual(paramKeys(tool), ['path', 'timeoutSeconds']);
+  const blocks = tool.output.render(
+    { path: '/MATLAB Drive/out.csv' },
+    {
+      savedPath: 'C:\\artifacts\\out.csv',
+      remotePath: '/MATLAB Drive/out.csv',
+      bytes: 12,
+      text: 'a,b\n1,2\n',
+      note: '',
+    },
+  );
+  assert.equal(blocks[0].type, 'text');
+  assert.match(blocks[0].text ?? '', /已回读 \/MATLAB Drive\/out\.csv/);
+  assert.match(blocks[0].text ?? '', /--- 文件内容 ---/);
+  assert.match(blocks[0].text ?? '', /a,b/);
 });
 
 test('matlab_screenshot：文本 + 图片块渲染，参数只有 figure', () => {

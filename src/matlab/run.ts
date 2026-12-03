@@ -239,7 +239,7 @@ export async function focusCommandWindow(cdp: Cdp, ctxId: number): Promise<void>
  * 判定与中文界面无关：空闲时 textarea 的值是"提示符 + \n"，
  * 最后一段（换行之后）为空；有残留输入时最后一段非空。
  */
-async function ensureCleanCommandLine(cdp: Cdp, ctxId: number, attempts = 3): Promise<void> {
+export async function ensureCleanCommandLine(cdp: Cdp, ctxId: number, attempts = 3): Promise<void> {
   for (let i = 0; i < attempts; i += 1) {
     const raw = await cdp.eval(
       `(() => { const t = ${CMD_WINDOW}; return t ? t.value : null; })()`,
@@ -277,7 +277,7 @@ const READ_INPUT = `(() => { const t = ${CMD_WINDOW}; return t ? t.value : null;
  *
  * 这里输入后回读 textarea，确认完整命中才按回车。
  */
-async function typeAndVerify(cdp: Cdp, ctxId: number, text: string, attempts = 2): Promise<void> {
+export async function typeAndVerify(cdp: Cdp, ctxId: number, text: string, attempts = 2): Promise<void> {
   for (let i = 0; i < attempts; i += 1) {
     await ensureCleanCommandLine(cdp, ctxId);
     await cdp.typeText(text);
