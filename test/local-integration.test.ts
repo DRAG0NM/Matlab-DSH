@@ -196,6 +196,39 @@ test('captureLocalFigures / readLocalFile：读取上一次运行的 PNG 与 out
   assert.equal(read.data.toString('utf8'), `${text}MAIN=1\n`);
 });
 
+test('readLocalFile：不传 cwd 时相对路径回退到上一次运行的临时工作目录', async (t) => {
+  t.after(async () => {
+    const run = getLastLocalRun();
+    if (run) await rm(run.workDir, { recursive: true, force: true });
+  });
+  const content = 'a,b\n1,2\n';
+  const result = await runLocal(
+    codeRun(),
+    deps({ DSH_FAKE_WRITE_FILE: `out.csv:${content}` }),
+  );
+
+  const expectedPath = join(result.workDir, 'out.csv');
+  assert.equal(existsSync(expectedPath), true);
+  const read = await readLocalFile('out.csv');
+  assert.equal(read.attempts, 1);
+  assert.equal(read.data.toString('utf8'), content);
+  assert.equal(read.savedPath, expectedPath);
+});
+
+test('runLocal：下一次运行开始时清理上一次的工作目录', async (t) => {
+  t.after(async () => {
+    const run = getLastLocalRun();
+    if (run) await rm(run.workDir, { recursive: true, force: true });
+  });
+  const first = await runLocal(codeRun(), deps({ DSH_FAKE_OUTPUT: 'first\n' }));
+  assert.equal(existsSync(first.workDir), true);
+
+  const second = await runLocal(codeRun(), deps({ DSH_FAKE_OUTPUT: 'second\n' }));
+  assert.notEqual(first.workDir, second.workDir);
+  assert.equal(existsSync(first.workDir), false);
+  assert.equal(existsSync(second.workDir), true);
+});
+
 test('runLocal spawn ENOENT：抛 local-unavailable', async () => {
   const missing = join(tmpdir(), `dsh-fake-engine-missing-${Date.now()}`);
   await assert.rejects(

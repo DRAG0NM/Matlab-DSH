@@ -12,9 +12,11 @@
 //   DSH_FAKE_WIDTH    PNG 宽（默认 64）
 //   DSH_FAKE_HEIGHT   PNG 高（默认 32）
 //   DSH_FAKE_CHECK_FILE  相对 runDir 的文件名；存在时把内容写进正文
+//   DSH_FAKE_WRITE_FILE  形如 'name:content'，把 content 写到 runDir 下的相对文件
+//                        name（父目录不存在时自动创建），模拟脚本用相对路径写出产物
 //   DSH_FAKE_PIDFILE  启动后把 pid 写进该文件（测试用来确认强杀生效）
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 
 const args = process.argv.slice(2);
@@ -43,6 +45,20 @@ if (!artifactDir) {
   process.exit(2);
 }
 mkdirSync(artifactDir, { recursive: true });
+
+// 模拟脚本用相对路径把产物写到 runDir：'out.csv:内容'，父目录不存在时创建。
+if (process.env.DSH_FAKE_WRITE_FILE) {
+  const spec = process.env.DSH_FAKE_WRITE_FILE;
+  const separator = spec.indexOf(':');
+  const relative = separator > 0 ? spec.slice(0, separator) : '';
+  if (relative && runDir) {
+    const target = join(runDir, relative);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, spec.slice(separator + 1), 'utf8');
+  } else {
+    process.stderr.write(`fake-engine: DSH_FAKE_WRITE_FILE 需要 '相对文件名:内容' 且有 runDir：${spec}\n`);
+  }
+}
 
 let output = process.env.DSH_FAKE_OUTPUT ?? 'ans = 42\n中文输出 ✓\n';
 if (process.env.DSH_FAKE_CHECK_FILE) {

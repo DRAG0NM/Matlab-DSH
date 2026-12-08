@@ -20,12 +20,12 @@
     {
       "name": "dsh-matlab-online",
       "title": {
-        "en": "MATLAB Online",
-        "zh": "MATLAB Online"
+        "en": "MATLAB Online / Local",
+        "zh": "MATLAB Online / Local"
       },
       "description": {
-        "en": "Run MATLAB in your own signed-in MATLAB Online session. Adds matlab_run (run code and return its output), matlab_upload_and_run (upload local scripts and data, then run one), matlab_screenshot (capture the open figure windows as images), matlab_read_file (read a file back from MATLAB Drive) and matlab_session_status (diagnose whether the session is usable). The plugin connects to a local Edge started with remote debugging; it never reads credentials, never signs in for you, and does not work when the browser or the MATLAB Online session is closed.",
-        "zh": "在你自己已登录的 MATLAB Online 会话里运行 MATLAB。提供五个工具：matlab_run（执行代码并取回输出）、matlab_upload_and_run（上传本地脚本与数据后运行）、matlab_screenshot（把打开着的图窗截图回传）、matlab_read_file（把 MATLAB Drive 里的产物读回本地）、matlab_session_status（自检会话是否就绪）。插件只连接本机开启了远程调试的 Edge，不读取任何凭据、不代替你登录；浏览器或 MATLAB Online 会话关闭时无法使用。"
+        "en": "Run MATLAB locally with MATLAB or GNU Octave, or in your own signed-in MATLAB Online session, with a configurable backend. Adds matlab_run (run code and return its output), matlab_upload_and_run (upload local scripts and data, then run one), matlab_screenshot (capture figures as images), matlab_read_file (read an artifact back), and matlab_session_status (diagnose whether the session is usable). The plugin never reads credentials and never signs in for you: the local backend calls a local engine directly and needs no browser; the online backend connects only to a local Edge started with remote debugging and requires a signed-in browser session.",
+        "zh": "在本机 MATLAB / GNU Octave 或你自己已登录的 MATLAB Online 会话里运行 MATLAB，后端可按配置切换。提供五个工具：matlab_run（执行代码并取回输出）、matlab_upload_and_run（上传本地脚本与数据后运行）、matlab_screenshot（把图窗截图回传）、matlab_read_file（把产物读回本地）、matlab_session_status（自检会话是否就绪）。插件不读取任何凭据、不代替你登录：local 后端直接调用本机引擎，不需要浏览器；online 后端只连接本机开启了远程调试的 Edge，需要已登录的浏览器会话。"
       },
       "icon": "icons/dsh-matlab-online.svg",
       "author": "Drag0nM",
@@ -36,11 +36,11 @@
       "versions": [
         {
           "version": "1.0.0-alpha.0",
-          "publishTimestamp": 1796304949,
+          "publishTimestamp": 1796697413,
           "source": {
             "type": "git",
             "url": "https://github.com/DRAG0NM/dsh-matlab-online.git",
-            "commit": "dc521b95793e384e616d5927ee65e8beb99839aa"
+            "commit": "4cb010a17743e016c12899f2a19501d53ffc71a1"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.5"

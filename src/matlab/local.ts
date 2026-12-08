@@ -357,7 +357,7 @@ export interface LocalRunRecord {
   workDir: string;
   logPath: string;
   artifactsDir: string;
-  /** 运行目录；null 表示脚本在临时目录里跑。相对路径回读以它为基准。 */
+  /** 运行目录；null 表示脚本在临时目录里跑。相对路径回读优先以它为基准，null 时回退到 workDir。 */
   cwd: string | null;
   figures: LocalFigure[];
   engine: LocalEngine;
@@ -917,7 +917,7 @@ export async function captureLocalFigures(options: CaptureLocalOptions = {}): Pr
 export interface ReadLocalOptions {
   /** 最大读取字节数，默认 256KB（与 online 回读上限一致）。 */
   maxBytes?: number;
-  /** 相对路径基准；默认上一次运行的 cwd，再退回 process.cwd()。 */
+  /** 相对路径基准；省略时依次取上一次运行的 cwd、上一次运行的工作目录（临时目录）、process.cwd()。 */
   cwd?: string | null;
   signal?: AbortSignal;
 }
@@ -928,11 +928,14 @@ export interface ReadLocalOptions {
  * 与 online 不同，这里允许非 ASCII 路径：不经过浏览器键盘输入，没有那层限制。
  * 返回结构与 readRemoteFile 兼容（data / attempts / savedPath）。
  *
+ * 相对路径依次以显式 cwd → 上次运行声明的 cwd → 上次运行工作目录（临时目录）
+ * → 当前进程目录为基准。
+ *
  * @throws MatlabError `read-failed`（不存在/不是文件/超过上限/读失败）
  */
 export async function readLocalFile(remotePath: string, options: ReadLocalOptions = {}): Promise<ReadRemoteResult> {
   throwIfAborted(options.signal);
-  const base = options.cwd ?? lastLocalRun?.cwd ?? process.cwd();
+  const base = options.cwd ?? lastLocalRun?.cwd ?? lastLocalRun?.workDir ?? process.cwd();
   const target = isAbsolute(remotePath) ? remotePath : resolve(base, remotePath);
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_READ_BYTES;
   let info;
@@ -942,7 +945,7 @@ export async function readLocalFile(remotePath: string, options: ReadLocalOption
     throw new MatlabError(
       'read-failed',
       `本地文件不存在或不可读：${target}`,
-      '检查路径；相对路径以运行目录或当前工作目录为基准，也可以直接传绝对路径。',
+      '检查路径；相对路径依次以显式 cwd、上次运行的 cwd、上次运行的工作目录、当前进程目录为基准，也可以直接传绝对路径。',
     );
   }
   if (!info.isFile()) {

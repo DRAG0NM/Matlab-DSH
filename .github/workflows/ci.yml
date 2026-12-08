@@ -45,6 +45,8 @@ jobs:
           const required = [
             "lib/plugin.js",
             "lib/index.js",
+            "lib/matlab/local.js",
+            "lib/matlab/backend.js",
             "cordis.patch.yml",
             "locale/en.json",
             "locale/zh.json",
@@ -53,6 +55,7 @@ jobs:
             "matlab/dsh_readfile.m",
             "docs/DETAIL.md",
             "docs/DETAIL.zh.md",
+            "docs/LOCAL-SETUP.md",
             "docs/preview.svg",
             "README.md",
             "LICENSE",

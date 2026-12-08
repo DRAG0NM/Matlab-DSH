@@ -1,13 +1,15 @@
 {
   "name": "dsh-matlab-online",
   "version": "1.0.0-alpha.0",
-  "description": "Drive your own MATLAB Online session from a DeepSeek Harness agent: the matlab_run tool runs MATLAB in the browser session you are already signed in to.",
+  "description": "Run MATLAB locally with MATLAB or GNU Octave, or in your own signed-in MATLAB Online session, from a DeepSeek Harness agent.",
   "keywords": [
     "dsh",
     "dsh-bundle",
     "deepseek-harness",
     "matlab",
+    "octave",
     "matlab-online",
+    "matlab-local",
     "browser-automation",
     "cdp"
   ],

@@ -1,10 +1,10 @@
 # dsh-matlab-online
 
-> 让 AI Agent 在你的浏览器里操作 **MATLAB Online** —— 用你自己的登录会话，不碰凭据、不绕访问控制。
+> 让 AI Agent 直接在**本机 MATLAB / GNU Octave** 或你自己的 **MATLAB Online** 会话里跑代码 —— 本地零浏览器依赖，云端不碰凭据、不绕访问控制。
 
 **状态：`v1.0.0-alpha`** —— 已可作为 DSH 插件安装，提供 5 个工具：
 `matlab_run`（执行代码）、`matlab_upload_and_run`（上传本地脚本与数据后运行）、
-`matlab_screenshot`（把图窗截图回传给模型）、`matlab_read_file`（把 MATLAB Drive 里的产物读回本地）、
+`matlab_screenshot`（把图窗截图回传给模型）、`matlab_read_file`（把产物读回本地）、
 `matlab_session_status`（会话自检）。插件详情页与自定义索引已就绪（`site/index.json`）。
 
 ![插件预览](docs/preview.svg)
@@ -76,7 +76,8 @@ DSH → 插件 → 添加插件 → 选择本目录
 - **产物路径**：每次运行在系统临时目录建 `dsh-local-*`，`matlab_read_file` 可回读 `output.log` 或脚本产生的
   文件；下一次运行开始时清理上一次的临时目录。
 - **官方 MCP**：只检测 PATH / npm 全局目录里的 `matlab-mcp-server` 并在 `matlab_session_status` 中提示，
-  不安装、不 vendor。
+  不安装、不 vendor。官方 server 的安装、MCP 客户端配置、`--setup-matlab` / `shareMATLABSession()`
+  会话模式与许可注意见 **[docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md)**。
 
 > 本机（开发环境）没有 MATLAB/Octave，因此本地后端当前只有代码、单测与真实子进程假引擎集成测试通过；
 > **尚未在真实 MATLAB / GNU Octave 上验证**。首次使用请先跑一次 `matlab_session_status`（`deep: true`）。
@@ -129,6 +130,7 @@ DSH → 插件 → 添加插件 → 选择本目录
 ## 文档
 
 - **[docs/DESIGN.md](docs/DESIGN.md)** — 架构、工具面、错误模型、安全边界、路线图
+- **[docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md)** — 本机 MATLAB/Octave 安装与探测、配置示例、官方 MCP 衔接、本地 vs Online 差异
 - **[docs/FINDINGS.md](docs/FINDINGS.md)** — MATLAB Online 页面结构与 CDP 协议实测事实
 - **[docs/PUBLISHING.md](docs/PUBLISHING.md)** — DSH 插件如何分发、如何被更多人看到（官方索引机制）
 - **[docs/PRIOR-ART.md](docs/PRIOR-ART.md)** — 官方与第三方同类项目调研，以及本项目为何只做 MATLAB Online
