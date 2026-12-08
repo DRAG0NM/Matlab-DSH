@@ -11,10 +11,23 @@
 import type { ExecutionContextDescription, PageTarget, TargetInfo } from './types.js';
 
 /** 拉取 `GET /json/list`（零依赖，Node ≥ 22 自带 fetch）。 */
-export async function listTargets(port = 9222): Promise<TargetInfo[]> {
-  const res = await fetch(`http://127.0.0.1:${port}/json/list`);
-  if (!res.ok) throw new Error(`/json/list -> HTTP ${res.status}`);
-  return (await res.json()) as TargetInfo[];
+export async function listTargets(
+  port = 9222,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<TargetInfo[]> {
+  const timeoutMs = options.timeoutMs ?? 5000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error(`/json/list timeout after ${timeoutMs}ms`)), timeoutMs);
+  const onAbort = (): void => controller.abort(options.signal?.reason);
+  options.signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: controller.signal });
+    if (!res.ok) throw new Error(`/json/list -> HTTP ${res.status}`);
+    return (await res.json()) as TargetInfo[];
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 function isPageTarget(t: TargetInfo): t is PageTarget {

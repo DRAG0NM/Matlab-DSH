@@ -16,6 +16,16 @@ function dsh_run(fname, tok, runDir)
     beginMark = ['<<<DSH', ':B:', tok, '>>>'];
     endMark   = ['<<<DSH', ':E:', tok, '>>>'];
 
+    % 窗口显示预算：.commandWindowView 滚动区实测约 883 字符（FINDINGS §8）。
+    % 正文预算按实际打印字符（含每行换行）计，保证整块约 690 以内：
+    % 开始哨兵 + 摘要正文（≤560，含换行）+ 落盘提示行 + 结束哨兵 + 提示符。
+    % 560/690 是基于 883 窗口的经验值，默认提示符长度与界面语言都会影响，
+    % 待真机复核。
+    bodyBudget = 560;
+    % 单行折行宽度：命令行窗口有单行长度上限（FINDINGS §6.1），超长行先在
+    % 约 200 字符处拆开，避免整块被截断。折行只影响窗口显示，.log 仍写原文。
+    wrapWidth = 200;
+
     oldDir = pwd;
     moved = false;
     if ~isempty(runDir)
@@ -42,12 +52,17 @@ function dsh_run(fname, tok, runDir)
             fclose(fid);
         end
 
-        % 窗口里输出摘要：最后若干行 + 结束哨兵
-        lines = regexp(out, '\r?\n', 'split');
-        lines = lines(~cellfun(@isempty, lines));
-        shown = lines(max(1, numel(lines) - 6):end);
+        % 窗口里输出摘要：从末尾往前尽量多保留完整行 + 结束哨兵。
+        % 截取时省略标记放在摘要第一行，驱动器据此判断"这次确实被截断了"，
+        % 不再靠 fullChars 与窗口长度对比去猜（短输出会误报）。
+        [shown, omitted] = dsh_windowSummary(out, bodyBudget, wrapWidth);
         fprintf('%s\n', beginMark);
-        fprintf('%s\n', shown{:});
+        if omitted > 0
+            fprintf('[dsh_run] 已省略前面 %d 字符\n', omitted);
+        end
+        if ~isempty(shown)
+            fprintf('%s\n', shown{:});
+        end
         fprintf(['[dsh_run] 完整输出已写入 ', logName, '（%d 字符）\n'], numel(out));
         fprintf('\n%s\n', endMark);
     finally
@@ -57,6 +72,92 @@ function dsh_run(fname, tok, runDir)
             catch
             end
         end
+    end
+end
+
+function [shown, omitted] = dsh_windowSummary(out, bodyBudget, wrapWidth)
+%DSH_WINDOWSUMMARY  从输出末尾往前挑完整行，生成可放进窗口的摘要。
+%   shown   : 逐行打印的 cell（已按 wrapWidth 折行）
+%   omitted : 未打印的正文字符数（按 numel 计）；0 表示全文都打印了
+%
+%   规则：整行加入，不切断行；短输出全部打印；加入下一行会超预算就停止。
+%   若连最后一行都放不下，则按字符保留该行尾部并在调用方打省略标记。
+    shown = {};
+    omitted = 0;
+    if isempty(out)
+        return;
+    end
+
+    raw = regexp(out, '\r?\n', 'split');
+    lines = raw(~cellfun(@isempty, raw));   % 空行过滤与旧实现一致，但不丢有内容的行
+    if isempty(lines)
+        return;
+    end
+
+    selected = {};
+    used = 0;
+    startLine = numel(lines) + 1;
+    partial = false;
+    for k = numel(lines):-1:1
+        % fprintf('%s\n', ...) 还会给每行追加 1 个换行；折行插入的换行已计入
+        % dsh_wrappedLen，这里只补每行自己的换行，否则短行很多时整块会超窗。
+        cost = dsh_wrappedLen(lines{k}, wrapWidth) + 1;
+        if used + cost > bodyBudget
+            break;
+        end
+        selected = [{lines{k}}, selected]; %#ok<AGROW>
+        used = used + cost;
+        startLine = k;
+    end
+
+    if isempty(selected)
+        % 一行完整行都放不下：按含换行的字符数保留最后一行尾部（折行后显示）。
+        partial = true;
+        startLine = numel(lines);
+        tail = lines{end};
+        keep = min(numel(tail), bodyBudget - 1);
+        while keep > 1 && keep + ceil(keep / wrapWidth) > bodyBudget
+            keep = keep - 1;
+        end
+        if keep < 1
+            keep = 1;
+        end
+        selected = {tail(end - keep + 1:end)};
+    end
+
+    if startLine == 1 && ~partial
+        omitted = 0;   % 全部内容都在窗口里：不打省略标记
+    else
+        % 未打印 = 原文字符数 - 实际显示的原文（折行只影响窗口，不参与计数）。
+        omitted = numel(out) - numel(strjoin(selected, char(10)));
+        if omitted < 0
+            omitted = 0;
+        end
+    end
+
+    for k = 1:numel(selected)
+        shown = [shown, dsh_wrapLine(selected{k}, wrapWidth)]; %#ok<AGROW>
+    end
+end
+
+function n = dsh_wrappedLen(line, width)
+%DSH_WRAPPEDLEN  一行折行后在窗口里占用的字符数（含插入的换行）。
+    n = numel(line);
+    if n > width
+        n = n + floor((n - 1) / width);
+    end
+end
+
+function pieces = dsh_wrapLine(line, width)
+%DSH_WRAPLINE  把超长行按固定字符数拆成多行（不切断字符）。
+    if numel(line) <= width
+        pieces = {line};
+        return;
+    end
+    count = ceil(numel(line) / width);
+    pieces = cell(1, count);
+    for i = 1:count
+        pieces{i} = line((i - 1) * width + 1:min(i * width, numel(line)));
     end
 end
 

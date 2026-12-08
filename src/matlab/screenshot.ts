@@ -20,6 +20,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+import { randomToken, sleep, throwIfAborted } from '../utils.js';
 import { MatlabError } from './errors.js';
 import { ensureIde, openOnlineSession, type OnlineSession, type SessionConnection } from './session.js';
 
@@ -32,6 +33,8 @@ export interface CaptureOptions {
   connection?: SessionConnection;
   /** 单次最多导出几张，默认 4（与附件回传数量、token 成本平衡）。 */
   maxFigures?: number;
+  /** 可选取消信号：DSH 宿主取消任务时立即停止连接、轮询与点击。 */
+  signal?: AbortSignal;
 }
 
 /** 一张已保存到本地的截图。 */
@@ -126,14 +129,6 @@ interface CanvasCapture {
   height: number;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function randomToken(): string {
-  return Math.random().toString(36).slice(2, 8);
-}
-
 /** 截图文件的命名（token 避免覆盖上一次的产物）。 */
 export function figureFileName(token: string, index: number): string {
   return `matlab_fig_${token}_${index}.png`;
@@ -146,10 +141,14 @@ export function captureLimitNote(total: number, captured: number): string {
 }
 
 /** 读取图窗面板列表。 */
-async function readPanes(session: OnlineSession): Promise<FigurePane[]> {
+async function readPanes(session: OnlineSession, signal?: AbortSignal): Promise<FigurePane[]> {
+  throwIfAborted(signal);
   const ide = session.ide;
   if (!ide) return [];
-  const raw = await session.cdp.eval(LIST_PANES, ide.id).catch(() => null);
+  const raw = await session.cdp.eval(LIST_PANES, ide.id, { signal }).catch(() => {
+    throwIfAborted(signal);
+    return null;
+  });
   if (typeof raw !== 'string') return [];
   try {
     const parsed = JSON.parse(raw) as Partial<FigurePane>[];
@@ -170,7 +169,8 @@ async function readPanes(session: OnlineSession): Promise<FigurePane[]> {
 }
 
 /** 页面坐标 = iframe 偏移 + IDE 内坐标。 */
-async function readIframeOffset(session: OnlineSession): Promise<{ x: number; y: number }> {
+async function readIframeOffset(session: OnlineSession, signal?: AbortSignal): Promise<{ x: number; y: number }> {
+  throwIfAborted(signal);
   if (!session.main) return { x: 0, y: 0 };
   const raw = await session.cdp
     .eval(
@@ -181,8 +181,12 @@ async function readIframeOffset(session: OnlineSession): Promise<{ x: number; y:
         return JSON.stringify({ x: rect.x, y: rect.y });
       })()`,
       session.main.id,
+      { signal },
     )
-    .catch(() => null);
+    .catch(() => {
+      throwIfAborted(signal);
+      return null;
+    });
   if (typeof raw !== 'string') return { x: 0, y: 0 };
   try {
     const parsed = JSON.parse(raw) as { x?: number; y?: number };
@@ -193,20 +197,35 @@ async function readIframeOffset(session: OnlineSession): Promise<{ x: number; y:
 }
 
 /** 点击一个 IDE 内的点（页面级坐标）。 */
-async function clickAt(session: OnlineSession, offset: { x: number; y: number }, x: number, y: number): Promise<void> {
+async function clickAt(
+  session: OnlineSession,
+  offset: { x: number; y: number },
+  x: number,
+  y: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  throwIfAborted(signal);
   const pageX = offset.x + x;
   const pageY = offset.y + y;
   const cdp = session.cdp;
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pageX, y: pageY, button: 'none', buttons: 0 });
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pageX, y: pageY, button: 'left', buttons: 1, clickCount: 1 });
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pageX, y: pageY, button: 'left', buttons: 0, clickCount: 1 });
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pageX, y: pageY, button: 'none', buttons: 0 }, { signal });
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pageX, y: pageY, button: 'left', buttons: 1, clickCount: 1 }, { signal });
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pageX, y: pageY, button: 'left', buttons: 0, clickCount: 1 }, { signal });
 }
 
 /** 读一次指定面板的 canvas；空帧返回 null。 */
-async function capturePaneOnce(session: OnlineSession, paneId: string): Promise<CanvasCapture | null> {
+async function capturePaneOnce(
+  session: OnlineSession,
+  paneId: string,
+  signal?: AbortSignal,
+): Promise<CanvasCapture | null> {
+  throwIfAborted(signal);
   const ide = session.ide;
   if (!ide) return null;
-  const raw = await session.cdp.eval(capturePaneExpression(paneId), ide.id).catch(() => null);
+  const raw = await session.cdp.eval(capturePaneExpression(paneId), ide.id, { signal }).catch(() => {
+    throwIfAborted(signal);
+    return null;
+  });
   if (typeof raw !== 'string') return null;
   try {
     const parsed = JSON.parse(raw) as {
@@ -238,16 +257,18 @@ async function capturePane(
   session: OnlineSession,
   pane: FigurePane,
   getOffset: () => Promise<{ x: number; y: number }>,
+  signal?: AbortSignal,
 ): Promise<CanvasCapture | null> {
-  const direct = await capturePaneOnce(session, pane.paneId);
+  const direct = await capturePaneOnce(session, pane.paneId, signal);
   if (direct) return direct;
   if (pane.tabX === null || pane.tabY === null) return null;
   const offset = await getOffset();
   for (let round = 0; round < 2; round += 1) {
-    await clickAt(session, offset, pane.tabX, pane.tabY);
+    throwIfAborted(signal);
+    await clickAt(session, offset, pane.tabX, pane.tabY, signal);
     for (let attempt = 0; attempt < 12; attempt += 1) {
-      await sleep(160);
-      const capture = await capturePaneOnce(session, pane.paneId);
+      await sleep(160, signal);
+      const capture = await capturePaneOnce(session, pane.paneId, signal);
       if (capture) return capture;
     }
   }
@@ -283,16 +304,18 @@ async function saveCapture(
  * @throws MatlabError `no-figures` / `screenshot-failed`
  */
 export async function captureFigures(options: CaptureOptions = {}): Promise<CaptureResult> {
-  const session = await openOnlineSession(options.connection ?? {});
+  const signal = options.signal ?? options.connection?.signal;
+  throwIfAborted(signal);
+  const session = await openOnlineSession({ ...(options.connection ?? {}), signal });
   try {
-    await ensureIde(session);
+    await ensureIde(session, signal);
     const maxFigures = Math.max(1, options.maxFigures ?? MAX_FIGURES_DEFAULT);
 
-    let panes = await readPanes(session);
+    let panes = await readPanes(session, signal);
     // IDE 刚执行完画图命令时，面板可能晚一拍出现。
     for (let attempt = 0; attempt < 4 && panes.length === 0; attempt += 1) {
-      await sleep(250);
-      panes = await readPanes(session);
+      await sleep(250, signal);
+      panes = await readPanes(session, signal);
     }
     const total = panes.length;
     if (total === 0) {
@@ -323,12 +346,13 @@ export async function captureFigures(options: CaptureOptions = {}): Promise<Capt
     const failed: string[] = [];
     let offsetCache: { x: number; y: number } | null = null;
     const getOffset = async (): Promise<{ x: number; y: number }> => {
-      if (!offsetCache) offsetCache = await readIframeOffset(session);
+      if (!offsetCache) offsetCache = await readIframeOffset(session, signal);
       return offsetCache;
     };
     for (let index = 0; index < targets.length; index += 1) {
+      throwIfAborted(signal);
       const pane = targets[index];
-      const capture = await capturePane(session, pane, getOffset);
+      const capture = await capturePane(session, pane, getOffset, signal);
       if (!capture) {
         failed.push(pane.label);
         continue;
@@ -340,8 +364,8 @@ export async function captureFigures(options: CaptureOptions = {}): Promise<Capt
     if (offsetCache) {
       const original = panes.find((pane) => pane.selected);
       if (original && original.tabX !== null && original.tabY !== null) {
-        await clickAt(session, offsetCache, original.tabX, original.tabY);
-        await sleep(150);
+        await clickAt(session, offsetCache, original.tabX, original.tabY, signal);
+        await sleep(150, signal);
       }
     }
 

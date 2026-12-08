@@ -22,8 +22,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 
+import { isPlainAscii } from './utils.js'
 import { MatlabError, formatError, timeoutError } from './matlab/errors.js'
-import { looksLikeMissingHelper, runRemote } from './matlab/run.js'
+import { looksLikeMissingHelper, parseOmittedChars, runRemote } from './matlab/run.js'
 import { captureFigures, type CapturedFigure } from './matlab/screenshot.js'
 import { formatStatus, probeSession, type SessionState } from './matlab/status.js'
 import { readRemoteFile } from './matlab/transfer.js'
@@ -57,20 +58,36 @@ interface AttachedImage {
   height: number
 }
 
-/** 清理 MATLAB Online 客户端塞进错误文案里的本地化噪音（"link 文件: x.m 行: 2 ..."）。 */
-function sanitizeOutput(output: string): string {
+/**
+ * 清理 MATLAB Online 客户端塞进错误文案里的本地化噪音。
+ *
+ * 实测两种形态：中文界面 `link 文件: x.m 行: 2 ... out of link`，英文界面
+ * `link file: x.m line 2 ... out of link`。两者都不是用户代码的输出，去掉
+ * 前缀噪声后保留文件名与行号。
+ *
+ * 同时过滤 `[dsh_run]` 开头的摘要行（省略标记 + 落盘提示）：它们是驱动器
+ * 元数据，不是 MATLAB 输出。formatRunOutcome 会**先**解析省略标记再调用本
+ * 函数，所以过滤这些行不会丢掉截断提示。
+ */
+export function sanitizeOutput(output: string): string {
   const lines = output
     .split('\n')
     .filter((line) => !line.startsWith('[dsh_run]'))
     .map((line) =>
       line
         .replace(/link\s+文件:\s*/g, '文件 ')
-        .replace(/\s*out of link\s*/g, ' ')
+        .replace(/link\s+file:\s*/gi, 'file ')
+        .replace(/\s*out of link\s*/gi, ' ')
         .replace(/出错 link\s+(\S+)\s+out of link\s*/g, '出错 $1 ')
         .replace(/\s{2,}/g, ' ')
         .trimEnd(),
     );
   return lines.join('\n').trim();
+}
+
+/** 把 `upload-failed` 包装成工具层错误；保持既有 `[code] 原因\n下一步：…` 结构。 */
+function uploadFailed(message: string, hint: string): Error {
+  return new Error(formatError(new MatlabError('upload-failed', message, hint)));
 }
 
 /**
@@ -79,14 +96,14 @@ function sanitizeOutput(output: string): string {
  * 与第一方 read_image 的判定一致：路由没有显式声明 image 输入时，
  * 不把 ImageBlock 塞进工具结果，而是降级为文件路径。
  */
-async function routeAcceptsImages(ctx: Context, exec: ToolRunContext): Promise<boolean> {
+async function routeAcceptsImages(ctx: Context, exec?: ToolRunContext): Promise<boolean> {
   const llm = ctx.get('llm')
-  const routed = exec.agent?.session.requestHeader()?.config
-  const provider = routed?.provider ?? exec.agent?.options.provider
-  const model = routed?.model ?? exec.agent?.options.model
+  const routed = exec?.agent?.session.requestHeader()?.config
+  const provider = routed?.provider ?? exec?.agent?.options.provider
+  const model = routed?.model ?? exec?.agent?.options.model
   if (!llm || !provider || !model) return false
   try {
-    const info = await llm.resolveModelInfo(provider, model, exec.signal)
+    const info = await llm.resolveModelInfo(provider, model, exec?.signal)
     return info.inputModalities?.includes('image') === true
   } catch {
     return false
@@ -136,7 +153,7 @@ function imageBlocks(images: readonly AttachedImage[]): ContentBlock[] {
 }
 
 /** 把一次执行结果翻译成模型可读文本（超时/缺 helper/截断都在这里统一处理）。 */
-function formatRunOutcome(outcome: Awaited<ReturnType<typeof runRemote>>, timeoutMs: number): string {
+export function formatRunOutcome(outcome: Awaited<ReturnType<typeof runRemote>>, timeoutMs: number): string {
   if (outcome.kind === 'timeout' || outcome.kind === 'raw-timeout') {
     // helper 没上传成功时命令行不会打印结束哨兵，只能等到超时；
     // 这时「刷新页面」才是真正能解决问题的建议。
@@ -150,14 +167,17 @@ function formatRunOutcome(outcome: Awaited<ReturnType<typeof runRemote>>, timeou
     throw timeoutError(timeoutMs, outcome.output)
   }
   if (outcome.kind === 'ok' || outcome.kind === 'raw-ok') {
+    // 必须先解析省略标记再 sanitize：sanitizeOutput 会过滤掉 [dsh_run] 元数据行。
+    // 只有 helper 真的截取时才打标记，短输出不会再被 fullChars 启发式误报。
+    const omitted = outcome.kind === 'ok' ? parseOmittedChars(outcome.output) : null;
     const body = sanitizeOutput(outcome.output);
     let text = body.length ? body : '(MATLAB 执行完成，没有输出)';
-    // 命令行窗口只保留约 900 字符滚动区：完整输出比取回的正文长时明确提示。
-    if (outcome.kind === 'ok' && outcome.fullChars !== null && outcome.fullChars > text.length + 120) {
-      const logHint = outcome.logName
-        ? `，完整输出已写入 MATLAB Drive 的 ${outcome.logName}（可用 matlab_read_file 回读）`
-        : '';
-      text += `\n\n（输出已截断：本次只取回命令行窗口末尾 ${text.length} 字符，完整输出 ${outcome.fullChars} 字符${logHint}。）`;
+    if (outcome.kind === 'ok' && omitted !== null) {
+      const total = outcome.fullChars !== null ? `完整 ${outcome.fullChars} 字符` : '完整输出';
+      const where = outcome.logName
+        ? `已写入 MATLAB Drive 的 ${outcome.logName}`
+        : '已写入 MATLAB Drive 的同名 .log 文件';
+      text += `\n\n（输出已省略前面 ${omitted} 字符；${total}${where}，可用 matlab_read_file 回读。）`;
     }
     return text;
   }
@@ -188,12 +208,12 @@ export function apply(ctx: Context, config: ToolConfig) {
         },
       },
       output: textOutput,
-      async execute(args) {
+      async execute(args, exec?: ToolRunContext) {
         const timeoutMs = Math.max(5, args.timeoutSeconds ?? config.timeoutSeconds) * 1000
         let outcome: Awaited<ReturnType<typeof runRemote>>;
         try {
           outcome = await runRemote(
-            { mode: 'code', value: args.code, timeoutMs, cwd: null, quiet: true },
+            { mode: 'code', value: args.code, timeoutMs, cwd: null, quiet: true, signal: exec?.signal },
             connection,
           );
         } catch (error) {
@@ -233,39 +253,43 @@ export function apply(ctx: Context, config: ToolConfig) {
         },
       },
       output: textOutput,
-      async execute(args) {
+      async execute(args, exec?: ToolRunContext) {
         const mainPath = args.main
         const mainName = basename(mainPath)
         try {
           await stat(mainPath)
         } catch {
-          throw new Error(
-            formatError(new MatlabError('upload-failed', `本地脚本不存在或不可读：${mainPath}`, '检查路径后重试。')),
-          )
+          throw uploadFailed(`本地脚本不存在或不可读：${mainPath}`, '检查路径后重试。')
         }
         if (!mainName.toLowerCase().endsWith('.m')) {
-          throw new Error(
-            formatError(new MatlabError('upload-failed', `main 必须是 .m 脚本：${mainName}`, '传一个本地 .m 文件路径。')),
+          throw uploadFailed(`main 必须是 .m 脚本：${mainName}`, '传一个本地 .m 文件路径。')
+        }
+        if (!isPlainAscii(mainName)) {
+          throw uploadFailed(
+            `脚本文件名必须纯 ASCII（命令行走键盘逐字符输入）：${mainName}`,
+            '把本地脚本改成 ASCII 文件名后重试。',
           )
         }
-        if (!/^[\x20-\x7e]+$/.test(mainName)) {
-          throw new Error(
-            formatError(
-              new MatlabError(
-                'upload-failed',
-                `脚本文件名必须纯 ASCII（命令行走键盘逐字符输入）：${mainName}`,
-                '把本地脚本改成 ASCII 文件名后重试。',
-              ),
-            ),
+        // cwd 会被逐字符敲进命令行（与 run.ts 的规则一致），非 ASCII 会变成非法字符。
+        if (args.cwd && !isPlainAscii(args.cwd)) {
+          throw uploadFailed(
+            `cwd 含非 ASCII 字符，无法逐字符敲进 MATLAB 命令行：${args.cwd}`,
+            '传纯 ASCII 的 MATLAB 文件夹路径（例如 /MATLAB Drive/work），或省略 cwd 让脚本在上传目录里运行。',
           )
         }
         for (const file of args.files ?? []) {
+          const name = basename(file)
+          // 先校验文件名再 stat：非 ASCII 文件名即使存在也无法在命令行里引用。
+          if (!isPlainAscii(name)) {
+            throw uploadFailed(
+              `要上传的文件名必须纯 ASCII（命令行走键盘逐字符输入）：${name}`,
+              '把文件改成 ASCII 文件名后重试。',
+            )
+          }
           try {
             await stat(file)
           } catch {
-            throw new Error(
-              formatError(new MatlabError('upload-failed', `要上传的文件不存在：${file}`, '检查路径后重试。')),
-            )
+            throw uploadFailed(`要上传的文件不存在：${file}`, '检查路径后重试。')
           }
         }
         const timeoutMs = Math.max(5, args.timeoutSeconds ?? config.timeoutSeconds) * 1000
@@ -279,6 +303,7 @@ export function apply(ctx: Context, config: ToolConfig) {
               timeoutMs,
               cwd: args.cwd ?? null,
               quiet: true,
+              signal: exec?.signal,
             },
             connection,
           );
@@ -361,9 +386,9 @@ export function apply(ctx: Context, config: ToolConfig) {
           },
         ],
       },
-      async execute(args) {
+      async execute(args, exec?: ToolRunContext) {
         try {
-          const status = await probeSession(connection, { deep: args.deep === true });
+          const status = await probeSession(connection, { deep: args.deep === true, signal: exec?.signal });
           return {
             state: status.state,
             pageTitle: status.pageTitle,
@@ -447,12 +472,13 @@ export function apply(ctx: Context, config: ToolConfig) {
           return [{ type: 'text' as const, text: lines.join('\n') }, ...imageBlocks(value.images)];
         },
       },
-      async execute(args, exec) {
+      async execute(args, exec?: ToolRunContext) {
         let captured;
         try {
           captured = await captureFigures({
             figure: args.figure ?? null,
             connection,
+            signal: exec?.signal,
           });
         } catch (error) {
           throw new Error(formatError(error));
@@ -523,11 +549,16 @@ export function apply(ctx: Context, config: ToolConfig) {
           return [{ type: 'text' as const, text: lines.join('\n') }];
         },
       },
-      async execute(args) {
+      async execute(args, exec?: ToolRunContext) {
         const timeoutMs = Math.max(30, args.timeoutSeconds ?? 180) * 1000;
         let result;
         try {
-          result = await readRemoteFile({ remotePath: args.path, connection, timeoutMs });
+          result = await readRemoteFile({
+            remotePath: args.path,
+            connection,
+            timeoutMs,
+            signal: exec?.signal,
+          });
         } catch (error) {
           throw new Error(formatError(error));
         }

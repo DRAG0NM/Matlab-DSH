@@ -76,6 +76,7 @@ export {
   looksLikeMissingHelper,
   looksLikeMissingUpload,
   parseArgs as parseMrunArgs,
+  parseOmittedChars,
   parseRunMarker,
   runRemote,
   sentinelMarks,

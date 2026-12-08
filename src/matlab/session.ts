@@ -10,6 +10,7 @@
  *     这里用密码框、IDE 入口按钮这类结构信号。
  */
 
+import { sleep, throwIfAborted } from '../utils.js';
 import { Cdp } from '../cdp/client.js';
 import { findContext, listTargets, pickPage } from '../cdp/frames.js';
 import type { ExecutionContextDescription, PageTarget } from '../cdp/types.js';
@@ -28,6 +29,8 @@ export interface SessionConnection {
   port?: number;
   match?: string;
   frame?: string;
+  /** 可选取消信号；触发时立即中止连接与轮询。 */
+  signal?: AbortSignal;
 }
 
 /** 补全默认值后的连接参数。 */
@@ -95,10 +98,13 @@ function findMainContext(
 /** 建立到目标页面的 CDP 连接；失败时抛带错误码的 MatlabError。 */
 export async function openOnlineSession(connection: SessionConnection = {}): Promise<OnlineSession> {
   const { port, match, frame } = resolveConnection(connection);
+  const signal = connection.signal;
+  throwIfAborted(signal);
   let targets;
   try {
-    targets = await listTargets(port);
+    targets = await listTargets(port, { signal });
   } catch (error) {
+    throwIfAborted(signal);
     throw connectionFailure(port, error);
   }
   let page: PageTarget;
@@ -109,22 +115,26 @@ export async function openOnlineSession(connection: SessionConnection = {}): Pro
   }
   let cdp: Cdp;
   try {
-    cdp = await new Cdp(page.webSocketDebuggerUrl).open();
+    cdp = await new Cdp(page.webSocketDebuggerUrl).open({ signal });
   } catch (error) {
+    throwIfAborted(signal);
     throw connectionFailure(port, error);
   }
   try {
     // 后台标签页会被浏览器节流：命令行文本更新滞后、Files 面板收不到目录变更。
     // 尽量把页面拉成「活跃可见」状态；这些命令在部分目标上不可用，失败不影响主流程。
     try {
-      await cdp.send('Page.enable');
-      await cdp.send('Page.bringToFront');
-      await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-      await cdp.send('Page.setWebLifecycleState', { state: 'active' });
+      await cdp.send('Page.enable', {}, { signal });
+      await cdp.send('Page.bringToFront', {}, { signal });
+      await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, { signal });
+      await cdp.send('Page.setWebLifecycleState', { state: 'active' }, { signal });
     } catch {
-      /* 忽略 */
+      throwIfAborted(signal);
     }
-    const contexts = await cdp.collectContexts(800);
+    const contexts = await cdp.collectContexts(800, {
+      signal,
+      ready: (collected) => Boolean(findMainContext(collected, page) && findContext([...collected], frame)),
+    });
     return {
       cdp,
       page,
@@ -134,6 +144,7 @@ export async function openOnlineSession(connection: SessionConnection = {}): Pro
     };
   } catch (error) {
     cdp.close();
+    throwIfAborted(signal);
     const detail = error instanceof Error ? error.message : String(error);
     throw new MatlabError(
       'connect-failed',
@@ -144,7 +155,8 @@ export async function openOnlineSession(connection: SessionConnection = {}): Pro
 }
 
 /** 读取主页面事实；主上下文缺失时退回 `/json/list` 里的标题与 URL。 */
-export async function readPageFacts(session: OnlineSession): Promise<PageFacts> {
+export async function readPageFacts(session: OnlineSession, signal?: AbortSignal): Promise<PageFacts> {
+  throwIfAborted(signal);
   if (!session.main) {
     return {
       title: session.page.title ?? '',
@@ -165,8 +177,12 @@ export async function readPageFacts(session: OnlineSession): Promise<PageFacts> 
         });
       })()`,
       session.main.id,
+      { signal },
     )
-    .catch(() => null);
+    .catch(() => {
+      throwIfAborted(signal);
+      return null;
+    });
   if (typeof raw === 'string') {
     try {
       const facts = JSON.parse(raw) as Partial<PageFacts>;
@@ -195,9 +211,12 @@ export function buildHashFromUrl(url: string | null | undefined): string | null 
 }
 
 /** 读取 IDE iframe 自己的 location.href（构建哈希在这里）。 */
-export async function readIdeUrl(session: OnlineSession): Promise<string | null> {
+export async function readIdeUrl(session: OnlineSession, signal?: AbortSignal): Promise<string | null> {
   if (!session.ide) return null;
-  const href = await session.cdp.eval('location.href', session.ide.id).catch(() => null);
+  const href = await session.cdp.eval('location.href', session.ide.id, { signal }).catch(() => {
+    throwIfAborted(signal);
+    return null;
+  });
   return typeof href === 'string' ? href : null;
 }
 
@@ -209,7 +228,8 @@ export interface IdeStructure {
 }
 
 /** 检查 IDE 关键结构是否存在（纯读取，不输入任何东西）。 */
-export async function readIdeStructure(session: OnlineSession): Promise<IdeStructure | null> {
+export async function readIdeStructure(session: OnlineSession, signal?: AbortSignal): Promise<IdeStructure | null> {
+  throwIfAborted(signal);
   if (!session.ide) return null;
   const raw = await session.cdp
     .eval(
@@ -223,8 +243,12 @@ export async function readIdeStructure(session: OnlineSession): Promise<IdeStruc
         });
       })()`,
       session.ide.id,
+      { signal },
     )
-    .catch(() => null);
+    .catch(() => {
+      throwIfAborted(signal);
+      return null;
+    });
   if (typeof raw !== 'string') return null;
   try {
     const parsed = JSON.parse(raw) as Partial<IdeStructure>;
@@ -259,9 +283,10 @@ export function blockingStructures(structure: IdeStructure): string[] {
 }
 
 /** 取 IDE 上下文；没有就按页面状态抛出带行动建议的错误。 */
-export async function ensureIde(session: OnlineSession): Promise<ExecutionContextDescription> {
+export async function ensureIde(session: OnlineSession, signal?: AbortSignal): Promise<ExecutionContextDescription> {
+  throwIfAborted(signal);
   if (session.ide) return session.ide;
-  const facts = await readPageFacts(session);
+  const facts = await readPageFacts(session, signal);
   throw pageStateError(classifyPage(facts), facts);
 }
 
@@ -285,6 +310,40 @@ export function isIdeReady(structure: IdeStructure | null): boolean {
   return !!structure && blockingStructures(structure).length === 0;
 }
 
+/** 文件上传控件选择器（由 run 与 transfer 共用）。 */
+export const UPLOAD_INPUT = '#fileupload';
+
+/**
+ * 等上传控件就绪。
+ *
+ * 刚打开 IDE 或页面刚重连时，命令行结构已出现但 `#fileupload` 还没挂载，
+ * 直接上传会失败；这里轮询几秒，超时才报可行动错误。
+ */
+export async function waitForUploadInput(
+  cdp: Cdp,
+  ctxId: number,
+  timeoutMs = 6000,
+  signal?: AbortSignal,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    throwIfAborted(signal);
+    const present = await cdp
+      .eval(`!!document.querySelector(${JSON.stringify(UPLOAD_INPUT)})`, ctxId, { signal })
+      .catch(() => {
+        throwIfAborted(signal);
+        return false;
+      });
+    if (present === true) return;
+    await sleep(250, signal);
+  }
+  throw new MatlabError(
+    'ui-changed',
+    'IDE 里找不到文件上传控件（#fileupload）。',
+    '刷新 MATLAB Online 页面并重新进入 IDE 后重试。',
+  );
+}
+
 /**
  * 等 IDE 真正可执行。
  *
@@ -292,12 +351,17 @@ export function isIdeReady(structure: IdeStructure | null): boolean {
  * 此时直接上传会报 "file input selector did not resolve"。这里多等一会儿，
  * 超时仍不 ready 才报错。
  */
-export async function waitForIdeReady(session: OnlineSession, timeoutMs = 10000): Promise<IdeStructure> {
+export async function waitForIdeReady(
+  session: OnlineSession,
+  timeoutMs = 10000,
+  signal?: AbortSignal,
+): Promise<IdeStructure> {
+  throwIfAborted(signal);
   const deadline = Date.now() + timeoutMs;
-  let structure = await readIdeStructure(session);
+  let structure = await readIdeStructure(session, signal);
   while (!isIdeReady(structure) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    structure = await readIdeStructure(session);
+    await sleep(250, signal);
+    structure = await readIdeStructure(session, signal);
   }
   if (!structure) {
     throw new MatlabError(

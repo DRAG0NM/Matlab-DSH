@@ -10,6 +10,7 @@
  * 因此它会清屏并占用一次执行轮次，默认关闭。
  */
 
+import { sleep, throwIfAborted } from '../utils.js';
 import { MatlabError, classifyPage, type PageState } from './errors.js';
 import { runRemote } from './run.js';
 import {
@@ -110,20 +111,17 @@ export function parseProbeOutput(text: string): ServerProbe | null {
   };
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 /** 敲一条只读命令收集 MATLAB 侧事实；失败返回 null（自检不应因深度探针失败而整体失败）。 */
-async function probeServer(connection: SessionConnection): Promise<ServerProbe | null> {
+async function probeServer(connection: SessionConnection, signal?: AbortSignal): Promise<ServerProbe | null> {
   try {
     const outcome = await runRemote(
-      { mode: 'raw', value: buildProbeCommand(), timeoutMs: 60000, cwd: null, quiet: true },
-      connection,
+      { mode: 'raw', value: buildProbeCommand(), timeoutMs: 60000, cwd: null, quiet: true, signal },
+      { ...connection, signal },
     );
     if (outcome.kind !== 'raw-ok') return null;
     return parseProbeOutput(outcome.output);
   } catch (error) {
+    throwIfAborted(signal);
     if (error instanceof MatlabError) return null;
     throw error;
   }
@@ -133,12 +131,14 @@ async function probeServer(connection: SessionConnection): Promise<ServerProbe |
 async function waitForStructure(
   session: Parameters<typeof readIdeStructure>[0],
   waitMs: number,
+  signal?: AbortSignal,
 ): Promise<IdeStructure | null> {
-  let structure = await readIdeStructure(session);
+  throwIfAborted(signal);
+  let structure = await readIdeStructure(session, signal);
   const deadline = Date.now() + waitMs;
   while (structure && !structure.commandWindow && Date.now() < deadline) {
-    await sleep(400);
-    structure = await readIdeStructure(session);
+    await sleep(400, signal);
+    structure = await readIdeStructure(session, signal);
   }
   return structure;
 }
@@ -149,16 +149,19 @@ async function waitForStructure(
  * @param connection 调试端口 / iframe origin 匹配串。
  * @param options.deep 是否执行只读探针（pwd / 版本 / 工具箱）。
  * @param options.ideWaitMs IDE 已出现但结构未就绪时最多等多久，默认 4s。
+ * @param options.signal 可选取消信号（DSH 宿主取消任务时立刻停止）。
  */
 export async function probeSession(
   connection: SessionConnection = {},
-  options: { deep?: boolean; ideWaitMs?: number } = {},
+  options: { deep?: boolean; ideWaitMs?: number; signal?: AbortSignal } = {},
 ): Promise<SessionStatus> {
+  const signal = options.signal ?? connection.signal;
+  throwIfAborted(signal);
   const { frame } = resolveConnection(connection);
-  const session = await openOnlineSession(connection);
-  const facts = await readPageFacts(session);
+  const session = await openOnlineSession({ ...connection, signal });
   const notes: string[] = [];
   try {
+    const facts = await readPageFacts(session, signal);
     if (!session.ide) {
       const state = toSessionState(classifyPage(facts));
       if (state === 'needs-login') notes.push('浏览器停在登录页；登录动作必须由用户手动完成。');
@@ -176,11 +179,14 @@ export async function probeSession(
       };
     }
 
-    const ideUrl = await readIdeUrl(session);
+    throwIfAborted(signal);
+    const ideUrl = await readIdeUrl(session, signal);
     const hash = buildHashFromUrl(ideUrl);
     const build = hash ?? '';
     const buildKnown = hash !== null && VERIFIED_BUILDS.has(hash);
-    const structure = (await waitForStructure(session, options.ideWaitMs ?? 4000)) ?? { ...EMPTY_STRUCTURE };
+    const structure = (await waitForStructure(session, options.ideWaitMs ?? 4000, signal)) ?? {
+      ...EMPTY_STRUCTURE,
+    };
     const missing = missingStructures(structure);
     const state: SessionState = structure.commandWindow ? 'ready' : 'ui-changed';
 
@@ -195,7 +201,7 @@ export async function probeSession(
     let server: ServerProbe | null = null;
     if (options.deep) {
       if (state === 'ready') {
-        server = await probeServer(connection);
+        server = await probeServer(connection, signal);
         if (!server) notes.push('深度探针没能取回结果（命令可能超时或未落键）。');
       } else {
         notes.push('深度探针需要 IDE 就绪，已跳过。');

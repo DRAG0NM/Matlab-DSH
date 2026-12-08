@@ -23,20 +23,23 @@
 //
 // 退出码由 CLI 决定：0 成功；1 失败/超时；2 参数错误。
 
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isPlainAscii, randomToken, sleep, throwIfAborted } from '../utils.js';
 import type { Cdp } from '../cdp/client.js';
 import { MatlabError } from './errors.js';
 import {
   CMD_WINDOW,
   READ_WINDOW,
+  UPLOAD_INPUT,
   ensureIde,
   isIdeReady,
   openOnlineSession,
   waitForIdeReady,
+  waitForUploadInput,
   type SessionConnection,
 } from './session.js';
 
@@ -54,6 +57,8 @@ export interface RunOptions {
   quiet: boolean;
   /** 额外要上传的本地文件（与主脚本一起落到 MATLAB Online 的当前上传目录）。 */
   uploadFiles?: readonly string[];
+  /** 可选取消信号。 */
+  signal?: AbortSignal;
 }
 
 /** 执行结果；CLI 负责把它翻译成 stdout / stderr / 退出码。 */
@@ -75,38 +80,6 @@ export interface SentinelWaitTimeout {
 }
 
 export type SentinelWaitResult = SentinelWaitOk | SentinelWaitTimeout;
-
-const UPLOAD_INPUT = '#fileupload';
-
-/**
- * 等上传控件就绪。
- *
- * 刚打开 IDE 或页面刚重连时，命令行结构已出现但 `#fileupload` 还没挂载，
- * 直接上传会失败；这里轮询几秒，超时才报可行动错误。
- */
-async function waitForUploadInput(cdp: Cdp, ctxId: number, timeoutMs = 6000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const present = await cdp
-      .eval(`!!document.querySelector(${JSON.stringify(UPLOAD_INPUT)})`, ctxId)
-      .catch(() => false);
-    if (present === true) return;
-    await sleep(250);
-  }
-  throw new MatlabError(
-    'ui-changed',
-    'IDE 里找不到文件上传控件（#fileupload）。',
-    '刷新 MATLAB Online 页面并重新进入 IDE 后重试。',
-  );
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function randomToken(): string {
-  return Math.random().toString(36).slice(2, 8);
-}
 
 /** 解析 CLI 参数；未知参数直接抛错（CLI 会打印 `[mrun] ERROR:`）。 */
 export function parseArgs(argv: string[]): RunOptions {
@@ -170,6 +143,19 @@ export function parseRunMarker(text: string): { logName: string | null; fullChar
 }
 
 /**
+ * 解析 dsh_run 写在摘要第一行的显式省略标记。
+ *
+ * helper 只在**确实截取**时输出 `[dsh_run] 已省略前面 N 字符`（N 按 MATLAB
+ * numel 计）；短输出没有这一行。这比"完整字符数 - 窗口文本长度"的启发式可靠，
+ * 不会把正常短输出误报成截断。
+ */
+export function parseOmittedChars(text: string): number | null {
+  const match = /\[dsh_run\]\s*已省略前面\s*(\d+)\s*字符/.exec(text);
+  if (!match) return null;
+  return Number(match[1]);
+}
+
+/**
  * 判断一次执行输出是否像「上传的脚本没在 pwd 里」。
  *
  * 实测坑：`#fileupload` 的落点跟随 Files 面板的当前文件夹，而面板目录与
@@ -218,8 +204,9 @@ export const UPLOAD_MISS_MARKER = 'DSH-UPLOAD-MISS';
 /**
  * 构造「上传后按名运行」的命令：递归找最新副本、临时 cd 到脚本目录再运行。
  *
- * 用 mtime 选最新副本，是因为同名脚本可能在多个文件夹里存在旧副本；
- * 临时 cd 是为了让脚本用相对路径访问同目录的数据文件（运行后自动恢复 pwd）。
+ * 先搜当前工作目录子树，找不到再兜底搜 `/MATLAB Drive` 全盘，避免 `pwd`
+ * 与 Files 面板落点目录在不同分支时误报失踪。用 mtime 选最新副本，防止
+ * 同名旧副本干扰；临时 cd 是为了让脚本用相对路径访问同目录的数据文件。
  */
 export function buildUploadRunCommand(scriptName: string, token: string, cwd?: string | null): string {
   const escaped = scriptName.replace(/'/g, "''");
@@ -228,6 +215,7 @@ export function buildUploadRunCommand(scriptName: string, token: string, cwd?: s
   return [
     'clc',
     `f = dir('**/${escaped}')`,
+    `if isempty(f), f = dir('/MATLAB Drive/**/${escaped}'); end`,
     'if isempty(f)',
     `fprintf('${UPLOAD_MISS_MARKER}\\n')`,
     `fprintf('%s\\n', ${endMark})`,
@@ -245,31 +233,33 @@ export async function waitForSentinels(
   ctxId: number,
   token: string,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<SentinelWaitResult> {
   const { begin, end } = sentinelMarks(token);
   const deadline = Date.now() + timeoutMs;
   let last = '';
   while (Date.now() < deadline) {
-    const text = await cdp.eval(READ_WINDOW, ctxId);
+    throwIfAborted(signal);
+    const text = await cdp.eval(READ_WINDOW, ctxId, { signal });
     if (typeof text === 'string') last = text;
     if (typeof text === 'string') {
       const output = extractSentinelOutput(text, begin, end);
       if (output !== null) return { status: 'ok', output };
     }
-    await sleep(350);
+    await sleep(350, signal);
   }
   return { status: 'timeout', output: last.trim().slice(-4000) };
 }
 
 /** 把焦点放到命令行窗口的 textarea 上；不是目标元素就拒绝输入。 */
-export async function focusCommandWindow(cdp: Cdp, ctxId: number): Promise<void> {
+export async function focusCommandWindow(cdp: Cdp, ctxId: number, signal?: AbortSignal): Promise<void> {
   const r = await cdp.eval(`(() => {
     const el = ${CMD_WINDOW};
     if (!el) return 'missing';
     el.focus();
     const active = document.activeElement;
     return active === el ? 'ok' : 'focus-failed:' + (active ? active.tagName + '/' + (active.getAttribute('aria-label') || '') : 'none');
-  })()`, ctxId);
+  })()`, ctxId, { signal });
   if (r === 'missing') {
     throw new MatlabError(
       'ui-changed',
@@ -296,11 +286,18 @@ export async function focusCommandWindow(cdp: Cdp, ctxId: number): Promise<void>
  * 判定与中文界面无关：空闲时 textarea 的值是"提示符 + \n"，
  * 最后一段（换行之后）为空；有残留输入时最后一段非空。
  */
-export async function ensureCleanCommandLine(cdp: Cdp, ctxId: number, attempts = 3): Promise<void> {
+export async function ensureCleanCommandLine(
+  cdp: Cdp,
+  ctxId: number,
+  attempts = 3,
+  signal?: AbortSignal,
+): Promise<void> {
   for (let i = 0; i < attempts; i += 1) {
+    throwIfAborted(signal);
     const raw = await cdp.eval(
       `(() => { const t = ${CMD_WINDOW}; return t ? t.value : null; })()`,
       ctxId,
+      { signal },
     );
     if (raw === null || raw === undefined) {
       throw new MatlabError(
@@ -312,8 +309,8 @@ export async function ensureCleanCommandLine(cdp: Cdp, ctxId: number, attempts =
     const tail = String(raw).split('\n').pop() ?? '';
     if (tail.trim() === '') return;
     // Esc 在 MATLAB 命令行里取消当前输入
-    await cdp.press('Escape');
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await cdp.press('Escape', signal);
+    await sleep(250, signal);
   }
   throw new MatlabError(
     'input-failed',
@@ -334,15 +331,21 @@ const READ_INPUT = `(() => { const t = ${CMD_WINDOW}; return t ? t.value : null;
  *
  * 这里输入后回读 textarea，确认完整命中才按回车。
  */
-export async function typeAndVerify(cdp: Cdp, ctxId: number, text: string, attempts = 2): Promise<void> {
+export async function typeAndVerify(
+  cdp: Cdp,
+  ctxId: number,
+  text: string,
+  attempts = 2,
+  signal?: AbortSignal,
+): Promise<void> {
   for (let i = 0; i < attempts; i += 1) {
-    await ensureCleanCommandLine(cdp, ctxId);
-    await cdp.typeText(text);
-    const value = String((await cdp.eval(READ_INPUT, ctxId)) ?? '');
+    await ensureCleanCommandLine(cdp, ctxId, 3, signal);
+    await cdp.typeText(text, signal);
+    const value = String((await cdp.eval(READ_INPUT, ctxId, { signal })) ?? '');
     if (value.includes(text)) return;
     // 被截断或污染：清行后重试
-    await cdp.press('Escape');
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await cdp.press('Escape', signal);
+    await sleep(300, signal);
   }
   throw new MatlabError(
     'input-failed',
@@ -364,24 +367,34 @@ export async function runRemote(
   if (!mode || mode === 'help') throw new Error('runRemote: missing execution mode');
   const value = options.value;
   if (value === null) throw new Error('missing value for --' + mode);
+  const signal = options.signal ?? connection.signal;
+  throwIfAborted(signal);
+  if (options.cwd && !isPlainAscii(options.cwd)) {
+    throw new MatlabError(
+      'input-failed',
+      `cwd 含非 ASCII 字符，无法逐字符敲进 MATLAB 命令行：${options.cwd}`,
+      '请传纯 ASCII 路径（例如 /MATLAB Drive/work），或先在代码里 cd。',
+    );
+  }
 
-  const session = await openOnlineSession(connection);
+  const session = await openOnlineSession({ ...connection, signal });
   const cdp = session.cdp;
+  let tempScriptPath: string | null = null;
   try {
-    const ctx = await ensureIde(session);
-    await waitForIdeReady(session);
+    const ctx = await ensureIde(session, signal);
+    await waitForIdeReady(session, 10_000, signal);
 
-    await focusCommandWindow(cdp, ctx.id);
-    await ensureCleanCommandLine(cdp, ctx.id);
+    await focusCommandWindow(cdp, ctx.id, signal);
+    await ensureCleanCommandLine(cdp, ctx.id, 3, signal);
 
     // --raw：直接敲一段 ASCII 命令，不上传任何文件。
     // 用于复位状态（cd / 清理 / 诊断），因为上传目标依赖当前文件夹。
     if (mode === 'raw') {
       const token = randomToken();
       const cmd = buildRawCommand(token, value);
-      await typeAndVerify(cdp, ctx.id, cmd);
-      await cdp.press('Enter');
-      const res = await waitForSentinels(cdp, ctx.id, token, options.timeoutMs);
+      await typeAndVerify(cdp, ctx.id, cmd, 2, signal);
+      await cdp.press('Enter', signal);
+      const res = await waitForSentinels(cdp, ctx.id, token, options.timeoutMs, signal);
       if (res.status !== 'ok') return { kind: 'raw-timeout', output: res.output };
       return { kind: 'raw-ok', output: res.output };
     }
@@ -390,10 +403,10 @@ export async function runRemote(
     // 再 run，脚本就被传到了旧文件夹，run 必然找不到。
     if (mode === 'cd') {
       const target = value.replace(/'/g, "''");
-      await typeAndVerify(cdp, ctx.id, `clc; cd('${target}'); fprintf('PWD=<%s>\\n', pwd)`);
-      await cdp.press('Enter');
-      await sleep(2500);
-      const text = await cdp.eval(READ_WINDOW, ctx.id);
+      await typeAndVerify(cdp, ctx.id, `clc; cd('${target}'); fprintf('PWD=<%s>\\n', pwd)`, 2, signal);
+      await cdp.press('Enter', signal);
+      await sleep(2500, signal);
+      const text = await cdp.eval(READ_WINDOW, ctx.id, { signal });
       const m = /PWD=<([^>]*)>/.exec(String(text || ''));
       if (!m) {
         throw new MatlabError(
@@ -417,9 +430,10 @@ export async function runRemote(
       scriptPath = value;
       scriptName = basename(value);
     } else {
-      scriptPath = join(tmpdir(), 'dsh_code_' + randomToken() + '.m');
-      await writeFile(scriptPath, value, 'utf8');
-      scriptName = basename(scriptPath);
+      tempScriptPath = join(tmpdir(), 'dsh_code_' + randomToken() + '.m');
+      await writeFile(tempScriptPath, value, 'utf8');
+      scriptPath = tempScriptPath;
+      scriptName = basename(tempScriptPath);
     }
 
     // 2) 上传 helper（--run 模式只传 helper，目标脚本已在 Drive 里）
@@ -432,9 +446,9 @@ export async function runRemote(
       ...(scriptPath ? [scriptPath] : []),
     ];
     const files = [...new Set(uploadList)];
-    await waitForUploadInput(cdp, ctx.id);
-    await cdp.setFileInput(UPLOAD_INPUT, files, ctx.id);
-    await sleep(2200); // 等 Drive 落盘
+    await waitForUploadInput(cdp, ctx.id, 6000, signal);
+    await cdp.setFileInput(UPLOAD_INPUT, files, ctx.id, signal);
+    await sleep(2200, signal); // 等 Drive 落盘
 
     // 同名文件会让 MATLAB Online 弹「替换文件」确认框，把后续输入全部卡住。
     const replaced = await cdp.eval(`(() => {
@@ -444,12 +458,12 @@ export async function runRemote(
       if (!hit) return 'none';
       hit.click();
       return 'clicked';
-    })()`, ctx.id);
-    if (replaced === 'clicked') await sleep(1200);
+    })()`, ctx.id, { signal });
+    if (replaced === 'clicked') await sleep(1200, signal);
 
     // 3) 重新聚焦（文件选择器可能抢焦点）并确认命令行干净
-    await focusCommandWindow(cdp, ctx.id);
-    await ensureCleanCommandLine(cdp, ctx.id);
+    await focusCommandWindow(cdp, ctx.id, signal);
+    await ensureCleanCommandLine(cdp, ctx.id, 3, signal);
 
     // 4) 提交短命令
     const token = randomToken();
@@ -457,11 +471,11 @@ export async function runRemote(
       mode === 'file'
         ? buildUploadRunCommand(scriptName, token, options.cwd)
         : `clc; ${options.cwd ? `cd(${JSON.stringify(options.cwd)}); ` : ''}dsh_run('${scriptName}', '${token}')`;
-    await typeAndVerify(cdp, ctx.id, command);
-    await cdp.press('Enter');
+    await typeAndVerify(cdp, ctx.id, command, 2, signal);
+    await cdp.press('Enter', signal);
 
     // 5) 等哨兵
-    const result = await waitForSentinels(cdp, ctx.id, token, options.timeoutMs);
+    const result = await waitForSentinels(cdp, ctx.id, token, options.timeoutMs, signal);
     if (result.status === 'ok') {
       // 文件模式自带检索：找不到脚本时命令会打印标记 + 结束哨兵，直接给出可行动错误。
       if (mode === 'file' && result.output.includes(UPLOAD_MISS_MARKER)) {
@@ -474,10 +488,10 @@ export async function runRemote(
       // 上传落点与 pwd 漂移时脚本会「未找到」：用检索方式自愈一次。
       if (mode !== 'file' && looksLikeMissingUpload(result.output, scriptName)) {
         const retryToken = randomToken();
-        await focusCommandWindow(cdp, ctx.id);
-        await typeAndVerify(cdp, ctx.id, buildSearchRunCommand(scriptName, retryToken));
-        await cdp.press('Enter');
-        const retried = await waitForSentinels(cdp, ctx.id, retryToken, options.timeoutMs);
+        await focusCommandWindow(cdp, ctx.id, signal);
+        await typeAndVerify(cdp, ctx.id, buildSearchRunCommand(scriptName, retryToken), 2, signal);
+        await cdp.press('Enter', signal);
+        const retried = await waitForSentinels(cdp, ctx.id, retryToken, options.timeoutMs, signal);
         if (retried.status === 'ok') {
           const marker = parseRunMarker(retried.output);
           return { kind: 'ok', output: retried.output, logName: marker.logName, fullChars: marker.fullChars };
@@ -490,5 +504,6 @@ export async function runRemote(
     return { kind: 'timeout', output: result.output };
   } finally {
     cdp.close();
+    if (tempScriptPath) await rm(tempScriptPath, { force: true }).catch(() => {});
   }
 }

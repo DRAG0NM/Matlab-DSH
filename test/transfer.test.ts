@@ -45,6 +45,10 @@ test('buildReadCommand：按最新副本定位 helper，路径里的单引号被
   });
   assert.ok(command.startsWith('clc; '));
   assert.ok(command.includes("dir('**/dsh_readfile_x.m')"));
+  assert.ok(
+    command.includes("if isempty(r), r = dir('/MATLAB Drive/**/dsh_readfile_x.m'); end"),
+    '当前目录子树找不到 helper 时按 Drive 根兜底检索',
+  );
   assert.ok(command.includes("max([r.datenum])"));
   assert.ok(command.includes("addpath(r(i).folder, '-begin')"));
   assert.ok(command.includes("dsh_readfile_x('it''s/a.csv', 'tok1', 256, 0.18, 1024)"));

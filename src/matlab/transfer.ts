@@ -20,8 +20,16 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { randomToken, sleep, throwIfAborted } from '../utils.js';
 import { MatlabError } from './errors.js';
-import { ensureIde, openOnlineSession, READ_WINDOW, waitForIdeReady, type SessionConnection } from './session.js';
+import {
+  ensureIde,
+  openOnlineSession,
+  READ_WINDOW,
+  waitForIdeReady,
+  waitForUploadInput,
+  type SessionConnection,
+} from './session.js';
 import { ensureCleanCommandLine, focusCommandWindow, typeAndVerify } from './run.js';
 
 /** 回读参数。 */
@@ -34,6 +42,8 @@ export interface ReadRemoteOptions {
   timeoutMs?: number;
   /** 允许回读的最大字节数，默认 256KB。 */
   maxBytes?: number;
+  /** 可选取消信号：DSH 宿主取消任务时立即停止上传/输入/轮询。 */
+  signal?: AbortSignal;
 }
 
 /** 回读结果。 */
@@ -71,14 +81,6 @@ const MAX_ATTEMPTS = ATTEMPT_PAUSES.length;
 
 const CHECKSUM_MOD = 2147483647;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function randomToken(): string {
-  return Math.random().toString(36).slice(2, 8);
-}
-
 /** 校验和：字节和 mod (2^31-1)，与 matlab/dsh_readfile.m 保持一致。 */
 export function readChecksum(data: Buffer): number {
   let sum = 0;
@@ -104,6 +106,9 @@ export function buildReadCommand(
   return [
     'clc',
     `r = dir('**/${functionName}.m')`,
+    // 上传落点跟随 Files 面板目录，可能与 pwd 漂移（FINDINGS §12）：
+    // 当前目录子树找不到时再按 Drive 根检索一次，之后仍取最新副本。
+    `if isempty(r), r = dir('/MATLAB Drive/**/${functionName}.m'); end`,
     `[~, i] = max([r.datenum])`,
     `addpath(r(i).folder, '-begin')`,
     `${functionName}('${escaped}', '${token}', ${options.blockBytes}, ${options.pauseSeconds}, ${options.maxBytes})`,
@@ -187,18 +192,32 @@ export function defaultArtifactDir(): string {
 }
 
 /** 打开会话并准备（IDE 就绪、结构完整）。 */
-async function openReadySession(connection: SessionConnection | undefined) {
-  const session = await openOnlineSession(connection ?? {});
-  await ensureIde(session);
-  await waitForIdeReady(session);
-  return session;
+async function openReadySession(connection: SessionConnection | undefined, signal?: AbortSignal) {
+  throwIfAborted(signal);
+  const session = await openOnlineSession({ ...(connection ?? {}), signal });
+  try {
+    await ensureIde(session, signal);
+    await waitForIdeReady(session, 10_000, signal);
+    return session;
+  } catch (error) {
+    session.cdp.close();
+    throw error;
+  }
 }
 
 /** 上传一个本地文件到 MATLAB Online（落到 Files 面板当前目录）。 */
-async function uploadFile(session: Awaited<ReturnType<typeof openReadySession>>, localPath: string): Promise<void> {
-  if (!session.ide) throw new MatlabError('needs-login', 'MATLAB Online IDE 未就绪。', '打开 MATLAB Online 后重试。');
-  await session.cdp.setFileInput('#fileupload', [localPath], session.ide.id);
-  await sleep(1800);
+async function uploadFile(
+  session: Awaited<ReturnType<typeof openReadySession>>,
+  localPath: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const ide = session.ide;
+  if (!ide) throw new MatlabError('needs-login', 'MATLAB Online IDE 未就绪。', '打开 MATLAB Online 后重试。');
+  // 冷启动时命令行结构已出现，但 #fileupload 还会晚几秒挂载：先等它就绪，
+  // 避免上传直接报 "file input selector did not resolve"（与 run.ts 同一处理）。
+  await waitForUploadInput(session.cdp, ide.id, 6000, signal);
+  await session.cdp.setFileInput('#fileupload', [localPath], ide.id, signal);
+  await sleep(1800, signal);
 }
 
 /** 等待命令行窗口出现回读结束标记，边读边累积块。 */
@@ -206,16 +225,21 @@ async function collectRead(
   session: Awaited<ReturnType<typeof openReadySession>>,
   token: string,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<ParsedRead> {
   const ide = session.ide;
   if (!ide) throw new MatlabError('needs-login', 'MATLAB Online IDE 未就绪。', '打开 MATLAB Online 后重试。');
   const deadline = Date.now() + timeoutMs;
   const state: ParsedRead = { blocks: new Map(), total: null, checksum: null, error: null, done: false };
   while (Date.now() < deadline) {
-    const text = await session.cdp.eval(READ_WINDOW, ide.id).catch(() => null);
+    throwIfAborted(signal);
+    const text = await session.cdp.eval(READ_WINDOW, ide.id, { signal }).catch(() => {
+      throwIfAborted(signal);
+      return null;
+    });
     if (typeof text === 'string') parseReadWindow(text, token, state);
     if (state.done) return state;
-    await sleep(POLL_MS);
+    await sleep(POLL_MS, signal);
   }
   return state;
 }
@@ -234,24 +258,28 @@ export async function readRemoteFile(options: ReadRemoteOptions): Promise<ReadRe
     );
   }
   const connection = options.connection ?? {};
+  const signal = options.signal ?? connection.signal;
+  throwIfAborted(signal);
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const session = await openReadySession(connection);
+  const session = await openReadySession(connection, signal);
   const ide = session.ide;
   if (!ide) throw new MatlabError('needs-login', 'MATLAB Online IDE 未就绪。', '打开 MATLAB Online 后重试。');
   try {
+    throwIfAborted(signal);
     const helperName = `dsh_readfile_${randomToken()}`;
     const template = await readFile(HELPER_TEMPLATE, 'utf8');
     const helperPath = join(tmpdir(), `${helperName}.m`);
     await writeFile(helperPath, prepareReadHelper(template, helperName), 'utf8');
     try {
-      await uploadFile(session, helperPath);
+      await uploadFile(session, helperPath, signal);
     } finally {
       await rm(helperPath, { force: true });
     }
 
     const deadline = Date.now() + timeoutMs;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+      throwIfAborted(signal);
       if (Date.now() > deadline) break;
       const token = randomToken();
       const command = buildReadCommand(helperName, options.remotePath, token, {
@@ -259,12 +287,12 @@ export async function readRemoteFile(options: ReadRemoteOptions): Promise<ReadRe
         blockBytes: BLOCK_BYTES,
         pauseSeconds: ATTEMPT_PAUSES[attempt - 1],
       });
-      await focusCommandWindow(session.cdp, ide.id);
-      await ensureCleanCommandLine(session.cdp, ide.id);
-      await typeAndVerify(session.cdp, ide.id, command);
-      await session.cdp.press('Enter');
+      await focusCommandWindow(session.cdp, ide.id, signal);
+      await ensureCleanCommandLine(session.cdp, ide.id, 3, signal);
+      await typeAndVerify(session.cdp, ide.id, command, 2, signal);
+      await session.cdp.press('Enter', signal);
 
-      const state = await collectRead(session, token, Math.max(10_000, deadline - Date.now()));
+      const state = await collectRead(session, token, Math.max(10_000, deadline - Date.now()), signal);
       if (state.error) {
         throw new MatlabError(
           'read-failed',
@@ -281,8 +309,11 @@ export async function readRemoteFile(options: ReadRemoteOptions): Promise<ReadRe
         return { data, attempts: attempt, savedPath };
       }
       // 未收全：清屏后换新 token 重读（块间隔逐次放慢）。
-      await session.cdp.eval('clc', ide.id).catch(() => null);
-      await sleep(300);
+      await session.cdp.eval('clc', ide.id, { signal }).catch(() => {
+        throwIfAborted(signal);
+        return null;
+      });
+      await sleep(300, signal);
     }
     throw new MatlabError(
       'read-failed',

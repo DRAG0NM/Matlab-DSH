@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
-import { apply, Config, inject, name } from '../src/plugin.js';
+import { apply, Config, formatRunOutcome, inject, name, sanitizeOutput } from '../src/plugin.js';
 
 interface Registered {
   name: string;
@@ -96,6 +99,76 @@ test('matlab_upload_and_run：参数、渲染与本地校验错误', async () =>
   // 本地校验在连浏览器之前完成，因此可以离线测试错误路径。
   await assert.rejects(() => tool.execute({ main: 'no-such-script.m' }, {}), /\[upload-failed\].*本地脚本不存在/);
   await assert.rejects(() => tool.execute({ main: 'README.md' }, {}), /\[upload-failed\].*必须是 \.m 脚本/);
+});
+
+test('matlab_upload_and_run：cwd 与文件名非 ASCII 在校验阶段拒绝', async (t) => {
+  const tool = registerTools().get('matlab_upload_and_run');
+  assert.ok(tool);
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-plugin-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const nonAsciiScript = join(dir, '实验.m');
+  await writeFile(nonAsciiScript, 'disp(1)', 'utf8');
+  await assert.rejects(
+    () => tool.execute({ main: nonAsciiScript }, {}),
+    /\[upload-failed\].*脚本文件名必须纯 ASCII/,
+  );
+
+  const nonAsciiData = join(dir, '数据.csv');
+  await writeFile(nonAsciiData, 'a,b', 'utf8');
+  await assert.rejects(
+    () => tool.execute({ main: 'matlab/dsh_run.m', files: [nonAsciiData] }, {}),
+    /\[upload-failed\].*要上传的文件名必须纯 ASCII/,
+  );
+
+  await assert.rejects(
+    () => tool.execute({ main: 'matlab/dsh_run.m', cwd: '/MATLAB Drive/实验1' }, {}),
+    /\[upload-failed\].*cwd 含非 ASCII/,
+  );
+});
+
+test('sanitizeOutput：过滤 [dsh_run] 元数据并清理中英文 link 噪声', () => {
+  const raw = [
+    '[dsh_run] 已省略前面 12 字符',
+    '[dsh_run] 完整输出已写入 demo.log（5321 字符）',
+    'Error: link file: demo.m line 2 out of link',
+    '出错 link 文件: demo.m 行: 2 out of link',
+    '正常输出',
+  ].join('\n');
+  const text = sanitizeOutput(raw);
+  assert.ok(!text.includes('[dsh_run]'), '元数据行不应混进正文');
+  assert.match(text, /Error: file demo\.m line 2/);
+  assert.ok(!/link file:/i.test(text), '英文 link 噪声应被清掉');
+  assert.ok(!/out of link/i.test(text), 'out of link 噪声应被清掉');
+  assert.match(text, /出错 文件 demo\.m 行: 2/);
+  assert.match(text, /正常输出/);
+});
+
+test('formatRunOutcome：有省略标记时提示已省略字符与完整输出回读方式', () => {
+  const output = [
+    '[dsh_run] 已省略前面 1234 字符',
+    'ans =',
+    ' 3',
+    '[dsh_run] 完整输出已写入 demo.log（5321 字符）',
+  ].join('\n');
+  const text = formatRunOutcome({ kind: 'ok', output, logName: 'demo.log', fullChars: 5321 }, 1000);
+  assert.match(text, /ans =\n 3/);
+  assert.match(text, /已省略前面 1234 字符/);
+  assert.match(text, /完整 5321 字符已写入 MATLAB Drive 的 demo\.log/);
+  assert.match(text, /matlab_read_file/);
+  assert.ok(!text.includes('[dsh_run]'), '元数据行由 sanitizeOutput 过滤');
+});
+
+test('formatRunOutcome：没有省略标记的短输出不再按 fullChars 启发式误报截断', () => {
+  // 旧实现用 fullChars > text.length + 120 判断，短输出 + 大 .log 会误报。
+  const text = formatRunOutcome({ kind: 'ok', output: 'ans = 2', logName: 'demo.log', fullChars: 5321 }, 1000);
+  assert.equal(text, 'ans = 2');
+  assert.ok(!text.includes('已截断') && !text.includes('已省略'));
+});
+
+test('formatRunOutcome：raw 模式没有省略标记时原样返回正文', () => {
+  const text = formatRunOutcome({ kind: 'raw-ok', output: 'PWD=</MATLAB Drive>' }, 1000);
+  assert.equal(text, 'PWD=</MATLAB Drive>');
 });
 
 test('matlab_read_file：参数与「路径 + 内容」渲染', () => {
