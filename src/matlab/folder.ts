@@ -1,9 +1,13 @@
 // 在 MATLAB Online 的 Files 面板里双击进入一个文件夹，然后报告目标文件是否可见。
 //
 //   node lib/cli/enter-folder.js <folder> [file]
+//
+// 会话发现（选页面、收上下文）统一交给 session.ts：这里只负责 Files 面板的
+// 定位与双击，失败走 errors.ts 的错误模型（不再抛裸 Error）。
 
-import { Cdp } from '../cdp/client.js';
-import { findContext, listTargets, pickPage } from '../cdp/frames.js';
+import { sleep, throwIfAborted } from '../utils.js';
+import { MatlabError } from './errors.js';
+import { ensureIde, openOnlineSession, type OnlineSession } from './session.js';
 
 /** 进入文件夹的参数；port / match / frame 不传时用原型阶段的默认值。 */
 export interface EnterFolderOptions {
@@ -13,6 +17,8 @@ export interface EnterFolderOptions {
   port?: number;
   match?: string;
   frame?: string;
+  /** 可选取消信号：宿主取消任务时立即停止连接、求值与点击。 */
+  signal?: AbortSignal;
 }
 
 export interface FolderHitFound {
@@ -39,32 +45,51 @@ interface Point {
 }
 
 /** 执行一段返回 JSON 字符串的表达式并解析。 */
-async function evalJson<T>(cdp: Cdp, expression: string, contextId: number): Promise<T> {
-  return JSON.parse(String(await cdp.eval(expression, contextId))) as T;
+async function evalJson<T>(
+  session: OnlineSession,
+  expression: string,
+  contextId: number,
+  signal?: AbortSignal,
+): Promise<T> {
+  return JSON.parse(String(await session.cdp.eval(expression, contextId, { signal }))) as T;
+}
+
+/** 取主页面里 IDE iframe 的左上角偏移（页面坐标 = iframe 偏移 + IDE 内坐标）。 */
+async function readIframeOffset(session: OnlineSession, signal?: AbortSignal): Promise<Point> {
+  if (!session.main) {
+    throw new MatlabError(
+      'connect-failed',
+      '连上了浏览器，但没有拿到 MATLAB Online 主页面的执行上下文。',
+      '刷新 MATLAB Online 页面后重试。',
+    );
+  }
+  return evalJson<Point>(
+    session,
+    `(() => { const f = document.querySelector('iframe'); const r = f.getBoundingClientRect(); return JSON.stringify({ x: r.x, y: r.y }); })()`,
+    session.main.id,
+    signal,
+  );
 }
 
 /** 双击 Files 面板里的文件夹；`file` 给定时再确认目标文件可见。 */
 export async function enterFolder(options: EnterFolderOptions): Promise<EnterFolderResult> {
-  const port = options.port ?? 9222;
-  const match = options.match ?? 'matlab.mathworks.com';
-  const frame = options.frame ?? 'matlab-1b';
-  const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-  const page = pickPage(await listTargets(port), match);
-  const cdp = await new Cdp(page.webSocketDebuggerUrl).open();
+  const signal = options.signal;
+  throwIfAborted(signal);
+  const session = await openOnlineSession({
+    port: options.port,
+    match: options.match,
+    frame: options.frame,
+    signal,
+  });
   try {
-    const contexts = await cdp.collectContexts(900);
-    const main = findContext(contexts, 'matlab.mathworks.com');
-    const ide = findContext(contexts, frame);
-    if (!main) throw new Error('main frame context not found');
-    if (!ide) throw new Error('IDE frame not found');
+    // IDE 上下文缺失时 ensureIde 会按页面状态抛 needs-login / ide-closed / ui-changed。
+    const ide = await ensureIde(session, signal);
+    const iframe = await readIframeOffset(session, signal);
 
-    const iframe = await evalJson<Point>(cdp,
-      `(() => { const f = document.querySelector('iframe'); const r = f.getBoundingClientRect(); return JSON.stringify({ x: r.x, y: r.y }); })()`,
-      main.id,
-    );
-    const find = (name: string): Promise<FolderHit> => evalJson<FolderHit>(cdp,
-      `(() => {
+    const find = (name: string): Promise<FolderHit> =>
+      evalJson<FolderHit>(
+        session,
+        `(() => {
       const hits = [...document.querySelectorAll('span,div,td')]
         .filter(e => e.children.length === 0 && e.textContent.trim() === ${JSON.stringify(name)} && e.getClientRects().length)
         .map(e => ({ e, r: e.getBoundingClientRect() }))
@@ -75,19 +100,36 @@ export async function enterFolder(options: EnterFolderOptions): Promise<EnterFol
       const r = best.e.getBoundingClientRect();
       return JSON.stringify({ found: true, x: r.x + 20, y: r.y + r.height / 2 });
     })()`,
-      ide.id,
-    );
+        ide.id,
+        signal,
+      );
 
     const folder = await find(options.folder);
-    if (!folder.found) throw new Error('文件夹行未找到: ' + options.folder + '（文件面板可能需要刷新）');
-    const fx = iframe.x + folder.x, fy = iframe.y + folder.y;
+    if (!folder.found) {
+      throw new MatlabError(
+        'ui-changed',
+        `Files 面板里没有找到文件夹行：${options.folder}。`,
+        '刷新 Files 面板（或重新进入父目录）后重试，并确认当前目录下确实有该文件夹。',
+      );
+    }
+    const fx = iframe.x + folder.x,
+      fy = iframe.y + folder.y;
     // 双击进入
     for (const clickCount of [1, 2]) {
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: fx, y: fy, button: 'left', clickCount });
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: fx, y: fy, button: 'left', clickCount });
-      await sleep(120);
+      throwIfAborted(signal);
+      await session.cdp.send(
+        'Input.dispatchMouseEvent',
+        { type: 'mousePressed', x: fx, y: fy, button: 'left', clickCount },
+        { signal },
+      );
+      await session.cdp.send(
+        'Input.dispatchMouseEvent',
+        { type: 'mouseReleased', x: fx, y: fy, button: 'left', clickCount },
+        { signal },
+      );
+      await sleep(120, signal);
     }
-    await sleep(1500);
+    await sleep(1500, signal);
 
     if (options.file) {
       const target = await find(options.file);
@@ -95,6 +137,6 @@ export async function enterFolder(options: EnterFolderOptions): Promise<EnterFol
     }
     return { entered: true };
   } finally {
-    cdp.close();
+    session.cdp.close();
   }
 }

@@ -134,9 +134,8 @@ Files 面板下载不可靠（见 FINDINGS §12），改用命令行窗口当数
 | `v0.1.1` ✅ | TypeScript 迁移：源码分层为 `src/cdp` + `src/matlab` + `src/cli`，`lib/` 为构建产物，新增 `node:test` 单测 |
 | `v0.2` ✅ | DSH bundle 骨架 + locale + 图标 + `matlab_run` 单工具（已安装验证） |
 | `v0.3` ✅ | `matlab_screenshot`（canvas 截图回传）+ `matlab_session_status` 自检 + 错误模型 + 输出截断提示（实测通过） |
-| `v0.4` | 本地后端（`matlab -batch` / Octave），Online 降为可选 |
+| `v0.4` | 未开始：本地后端（`matlab -batch` / Octave），Online 降为可选 |
 | `v0.5` ✅ | 产物收集：`matlab_read_file`（分块回读 + 校验和）、`matlab_upload_and_run`（上传脚本与数据后运行） |
-| `v0.4` | 本地后端（`matlab -batch` / Octave），Online 降为可选（尚未开始） |
 | `v1.0` | 双语文档、详情页、索引条目、CI 发布 |
 
 ## 未决问题

@@ -5,10 +5,14 @@
 //
 // 实现要点见 ../matlab/download.ts。
 
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
 import { downloadRemoteFile } from '../matlab/download.js';
 
 const NAME = process.argv[2];
-const OUT = process.argv[3] || `${process.env.USERPROFILE}\\.dsh\\browser-lab\\downloads`;
+// 默认目录与原型阶段一致（Windows 下即 %USERPROFILE%\.dsh\...），改用 path.join 跨平台。
+const OUT = process.argv[3] || join(homedir(), '.dsh', 'browser-lab', 'downloads');
 
 if (!NAME) {
   console.error('usage: node mdownload.js <remote-file-name> [local-dir]');
