@@ -36,6 +36,8 @@ export type MatlabErrorCode =
   | 'upload-failed'
   /** 从 MATLAB Drive 回读文件失败（不存在/过大/内容不完整）。 */
   | 'read-failed'
+  /** 本机找不到可用的 matlab / octave-cli，或显式路径不可执行。 */
+  | 'local-unavailable'
   /** 连接建立后收集执行上下文等环节失败。 */
   | 'connect-failed'
   /** 未归类的失败。 */
@@ -156,14 +158,19 @@ export function structureError(missing: readonly string[]): MatlabError {
   );
 }
 
-/** 执行超时。 */
+/**
+ * 执行超时。
+ *
+ * 文案保持后端中性：online 与 local 共用同一个错误码，调用方（模型）只需要
+ * 知道「MATLAB 没有在时限内返回」，具体是页面忙碌还是本机引擎卡住由 hint 区分。
+ */
 export function timeoutError(timeoutMs: number, tail: string): MatlabError {
   const seconds = Math.round(timeoutMs / 1000);
   const detail = tail.trim().slice(-1500);
   return new MatlabError(
     'busy-timeout',
-    `MATLAB Online 在 ${seconds}s 内没有返回结果。` +
-      (detail ? ` 最后一段输出：\n${detail}` : ' 命令窗口没有输出。'),
-    '确认 MATLAB Online 处于「就绪」状态；画图/长脚本可以调大 timeoutSeconds，仍失败就重启会话再试。',
+    `MATLAB 在 ${seconds}s 内没有返回结果。` +
+      (detail ? ` 最后一段输出：\n${detail}` : ' 没有输出。'),
+    'online 后端确认 MATLAB Online 处于「就绪」状态；local 后端确认本机引擎能正常启动。画图/长脚本可以调大 timeoutSeconds，仍失败就重启会话（online）或结束残留引擎进程（local）再试。',
   );
 }

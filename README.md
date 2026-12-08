@@ -21,7 +21,7 @@
 | 后端 | 依赖 | 状态 |
 |---|---|---|
 | `online` | 你自己的 MATLAB Online 会话 + Edge | ✅ v0.3 可用 |
-| `local` | 本地 MATLAB / Octave | 路线图 v0.4（官方 MCP Server 已覆盖，届时只做衔接） |
+| `local` | 本机 MATLAB 或 GNU Octave | ✅ v0.4 可用（需要本机 MATLAB 或 GNU Octave；官方 matlab-mcp-server 只做检测与衔接，不 vendor） |
 
 ## 安装（DSH 插件）
 
@@ -53,19 +53,43 @@ DSH → 插件 → 添加插件 → 选择本目录
 
 | 配置项 | 默认 | 说明 |
 |---|---|---|
-| `cdpPort` | `9222` | 本机 Edge 的 CDP 调试端口 |
-| `frame` | `matlab-1b` | IDE iframe 的 origin 子串，用于定位执行上下文 |
+| `backend` | `auto` | `auto`（优先本地，找不到回退 online）\| `online` \| `local` |
+| `localEngine` | `auto` | `auto`（MATLAB → Octave）\| `matlab` \| `octave` |
+| `localExecutable` | `''` | 显式指定 `matlab` / `octave-cli` 的完整路径；非空时优先使用 |
+| `cdpPort` | `9222` | 本机 Edge 的 CDP 调试端口（仅 online 用） |
+| `frame` | `matlab-1b` | IDE iframe 的 origin 子串，用于定位执行上下文（仅 online 用） |
 | `timeoutSeconds` | `180` | 单次执行默认超时；出图多的脚本要调大 |
+
+### 本地后端（v0.4）
+
+设置 `backend: 'local'`（或保持默认 `auto` 且本机有引擎）后，插件不再启动/连接浏览器：
+
+- **引擎发现**：`localEngine: 'auto'` 按 MATLAB → `octave-cli` → `octave` 的顺序找 PATH 与常见安装目录
+  （Windows 的 `C:\Program Files\MATLAB\R*`、`GNU Octave\Octave-*`；macOS 的 `/Applications/MATLAB_R*.app`；
+  Linux 的 `/usr/local/MATLAB/R*` 等），版本目录取最新。`localExecutable` 非空时直接用它，找不到就报
+  `local-unavailable`，不会静默回退。
+- **执行**：`matlab -batch "<code>"` / `octave-cli --no-gui --silent --eval "<code>"`，驱动脚本把完整输出以
+  UTF-8 写入临时目录的 `artifacts/output.log`（Windows 控制台编码不可靠，日志才是权威正文），stdout/stderr
+  只用于排错。超时会强杀整棵进程树。
+- **图窗**：driver 用 `exportgraphics`（MATLAB，失败回退 `print`）/ `print`（Octave）把每个图窗导出成
+  `artifacts/fig_N.png`，`matlab_screenshot` 直接读这些 PNG。
+- **产物路径**：每次运行在系统临时目录建 `dsh-local-*`，`matlab_read_file` 可回读 `output.log` 或脚本产生的
+  文件；下一次运行开始时清理上一次的临时目录。
+- **官方 MCP**：只检测 PATH / npm 全局目录里的 `matlab-mcp-server` 并在 `matlab_session_status` 中提示，
+  不安装、不 vendor。
+
+> 本机（开发环境）没有 MATLAB/Octave，因此本地后端当前只有代码、单测与真实子进程假引擎集成测试通过；
+> **尚未在真实 MATLAB / GNU Octave 上验证**。首次使用请先跑一次 `matlab_session_status`（`deep: true`）。
 
 ### 工具
 
 | 工具 | 作用 |
 |---|---|
-| `matlab_run` | 把 MATLAB 代码送进 MATLAB Online 命令行并返回输出；`timeoutSeconds` 可按次覆盖 |
-| `matlab_upload_and_run` | 上传本地 `.m` 脚本 + 配套数据文件后运行；脚本在上传目录里执行，相对路径能读到同批数据 |
-| `matlab_screenshot` | 直接导出打开着的图窗 canvas（设备像素、所见即所得），随工具结果回传图片 |
-| `matlab_read_file` | 把 MATLAB Drive 里的文件读回本地：UTF-8 文本直接内联返回（超长截断），二进制保存到本地并返回路径；单文件上限 256KB，路径需纯 ASCII |
-| `matlab_session_status` | 只读自检：是否登录、是否已进 IDE、构建哈希、关键结构是否齐全；`deep: true` 时附带 pwd / 版本 / 工具箱授权 |
+| `matlab_run` | 按 `backend` 在 MATLAB Online 或本机 MATLAB/Octave 执行代码并返回输出；`timeoutSeconds` 可按次覆盖 |
+| `matlab_upload_and_run` | 运行本地 `.m` 脚本 + 配套数据文件：online 上传到 MATLAB Online，local 复制到临时运行目录；脚本在运行目录里执行，相对路径能读到同批数据 |
+| `matlab_screenshot` | 导出图窗：online 直接取 canvas（设备像素、所见即所得）；local 读取本地 driver 导出的 PNG，随结果回传图片 |
+| `matlab_read_file` | 把产物读回本地：online 经 MATLAB Drive（文本内联、二进制存本地，单文件上限 256KB、路径需纯 ASCII）；local 直接读本地文件并允许非 ASCII 路径 |
+| `matlab_session_status` | 只读自检：online 报页面/构建哈希/关键结构，local 报引擎类型/路径/版本与官方 matlab-mcp-server 检测；`deep: true` 时附只读探针 |
 
 失败语义：每个失败都带稳定错误码和「下一步」建议（`needs-login` / `ide-closed` /
 `busy-timeout` / `ui-changed` / `focus-refused` / `no-figures` …），agent 不用猜。

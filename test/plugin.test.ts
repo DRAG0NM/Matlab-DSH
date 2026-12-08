@@ -45,8 +45,16 @@ test('插件元信息：名字与注入的服务', () => {
 });
 
 test('Config：默认值与文档一致', () => {
-  assert.deepEqual(Config(), { cdpPort: 9222, frame: 'matlab-1b', timeoutSeconds: 180 });
+  assert.deepEqual(Config(), {
+    backend: 'auto',
+    localEngine: 'auto',
+    localExecutable: '',
+    cdpPort: 9222,
+    frame: 'matlab-1b',
+    timeoutSeconds: 180,
+  });
   assert.equal(Config({ cdpPort: 9333 }).cdpPort, 9333);
+  assert.equal(Config({ backend: 'local' }).backend, 'local');
 });
 
 test('apply()：注册五个工具，名称稳定', () => {

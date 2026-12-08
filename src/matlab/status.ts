@@ -41,6 +41,14 @@ export interface ServerProbe {
   error: string;
 }
 
+/** 本地引擎（local 后端）的展示信息。 */
+export interface SessionEngineInfo {
+  kind: 'matlab' | 'octave';
+  executable: string;
+  /** 深度探针取到的版本；没跑 deep 或取不到时为 null。 */
+  version?: string | null;
+}
+
 /** 一次自检的完整结果。 */
 export interface SessionStatus {
   state: SessionState;
@@ -55,6 +63,12 @@ export interface SessionStatus {
   structures: IdeStructure;
   server: ServerProbe | null;
   notes: string[];
+  /** 实际使用的后端；本地自检时才有意义，online 可省略。 */
+  backend?: 'online' | 'local';
+  /** local 后端发现的引擎（online 没有这个字段）。 */
+  engine?: SessionEngineInfo;
+  /** 官方 matlab-mcp-server 的检测结果（只检测，不 vendor）。 */
+  mcpServer?: string | null;
 }
 
 /**
@@ -226,6 +240,7 @@ export async function probeSession(
 
 /** 把状态结果渲染成模型可读文本。 */
 export function formatStatus(status: SessionStatus): string {
+  if (status.backend === 'local') return formatLocalStatus(status);
   const lines: string[] = [];
   lines.push(`状态：${statusLabel(status.state)}（${status.state}）`);
   lines.push(`页面：${status.pageTitle} — ${status.pageUrl}`);
@@ -249,6 +264,30 @@ export function formatStatus(status: SessionStatus): string {
     );
     if (server.error) lines.push(`探针错误：${server.error}`);
   }
+  for (const note of status.notes) lines.push(`注意：${note}`);
+  return lines.join('\n');
+}
+
+/**
+ * 本地后端的自检渲染：不输出页面标题/URL/构建哈希这些 online 专属字段，
+ * 只报引擎与实际生效的能力，避免出现一排空值让模型误判。
+ */
+function formatLocalStatus(status: SessionStatus): string {
+  const lines: string[] = [];
+  lines.push(`状态：${statusLabel(status.state)}（${status.state}）`);
+  lines.push('后端：本地引擎（local）');
+  const engine = status.engine;
+  if (engine) {
+    const kind = engine.kind === 'octave' ? 'GNU Octave' : 'MATLAB';
+    const version = engine.version ? `（${engine.version}）` : '';
+    lines.push(`引擎：${kind} — ${engine.executable}${version}`);
+  }
+  lines.push(
+    status.mcpServer
+      ? `MCP Server：已检测到官方 matlab-mcp-server（${status.mcpServer}，仅提示，不 vendor）`
+      : 'MCP Server：未检测到官方 matlab-mcp-server（可选；本插件不 vendor）',
+  );
+  lines.push('结构：本地后端不依赖页面结构，命令行输入区/窗口文本区/实时输出区均视为可用。');
   for (const note of status.notes) lines.push(`注意：${note}`);
   return lines.join('\n');
 }

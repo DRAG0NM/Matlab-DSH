@@ -63,7 +63,7 @@ export {
   parseProbeOutput,
   probeSession,
 } from './matlab/status.js';
-export type { ServerProbe, SessionState, SessionStatus } from './matlab/status.js';
+export type { ServerProbe, SessionEngineInfo, SessionState, SessionStatus } from './matlab/status.js';
 
 export {
   UPLOAD_MISS_MARKER,
@@ -95,6 +95,42 @@ export type {
 
 export { downloadRemoteFile } from './matlab/download.js';
 export type { DownloadOptions, DownloadResult } from './matlab/download.js';
+
+export { resolveBackend } from './matlab/backend.js';
+export type { BackendConfig, ResolvedBackend, ResolveBackendDeps } from './matlab/backend.js';
+
+export {
+  LOCAL_ENGINE_HINT,
+  LOCAL_PROBE_CODE,
+  captureLocalFigures,
+  detectMatlabMcpServer,
+  discoverLocalEngine,
+  getLastLocalRun,
+  localUnavailable,
+  parseLocalProbeOutput,
+  parsePngSize,
+  probeLocalSession,
+  readLocalFile,
+  runLocal,
+  truncateLocalOutput,
+} from './matlab/local.js';
+export type {
+  CaptureLocalOptions,
+  DiscoverDeps,
+  LocalEngine,
+  LocalEngineKind,
+  LocalEngineOption,
+  LocalEngineOptions,
+  LocalFigure,
+  LocalProbeDeps,
+  LocalProbeResult,
+  LocalRunDeps,
+  LocalRunOptions,
+  LocalRunRecord,
+  LocalRunResult,
+  ProbeLocalOptions,
+  ReadLocalOptions,
+} from './matlab/local.js';
 
 export { enterFolder } from './matlab/folder.js';
 export type {

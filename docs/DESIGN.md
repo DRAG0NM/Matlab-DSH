@@ -15,38 +15,42 @@
 
 ```
 ┌──────────────────────────────────────────────────┐
-│ Tools（agent 可见，v0.3 已实现 3 个）             │
-│  matlab_run / matlab_screenshot                   │
-│  matlab_session_status                            │
+│ Tools（agent 可见，v0.4 已实现 5 个）             │
+│  matlab_run / matlab_screenshot / matlab_read_file│
+│  matlab_upload_and_run / matlab_session_status    │
 └───────────────────────┬──────────────────────────┘
                         │ 统一的执行语义与错误模型
 ┌───────────────────────▼──────────────────────────┐
-│ Backend（可切换）                                  │
-│  ├─ online: MatlabOnlineBackend（浏览器驱动）      │
-│  └─ local : LocalMatlabBackend（matlab -batch）    │
+│ Backend（v0.4 已实现 online + local，auto 可回退） │
+│  ├─ online: MatlabOnlineBackend（浏览器驱动）✅    │
+│  └─ local : LocalMatlabBackend（matlab -batch /  │
+│              octave-cli --eval）✅               │
 └───────────────────────┬──────────────────────────┘
                         │
 ┌───────────────────────▼──────────────────────────┐
 │ Transport / 会话                                    │
 │  ├─ CdpClient（零依赖，Node ≥ 22）                 │
-│  └─ session（选页、页面状态、IDE 结构断言）         │
+│  ├─ session（选页、页面状态、IDE 结构断言）         │
+│  └─ local（引擎发现、子进程、UTF-8 日志、图窗导出） │
 └──────────────────────────────────────────────────┘
 ```
 
 代码分工：`src/cdp` 是 Transport；`src/matlab/session.ts` 负责会话发现与状态；
-`src/matlab/run.ts` 是执行原语（哨兵协议、焦点断言、超时）；
-`src/matlab/status.ts` 自检；`src/matlab/screenshot.ts` 图窗截图；
+`src/matlab/run.ts` 是 online 执行原语（哨兵协议、焦点断言、超时）；
+`src/matlab/local.ts` 是 local 执行原语（引擎发现、driver 脚本、进程树强杀、图窗导出）；
+`src/matlab/backend.ts` 负责 auto/online/local 的调度；`src/matlab/status.ts` 自检
+（online 页面健康 / local 引擎与版本）；`src/matlab/screenshot.ts` online 图窗截图；
 `src/plugin.ts` 只做 DSH 适配（配置、工具声明、错误翻译、附件回传）。
 
 ## 工具面
 
 | 工具 | 入参 | 返回 | 状态 |
 |---|---|---|---|
-| `matlab_run` | `code`, `timeoutSeconds?` | 文本输出 + 截断提示 | ✅ v0.2 |
-| `matlab_screenshot` | `figure?` | PNG 文件路径 + 图片块（模型支持图像时） | ✅ v0.3 |
-| `matlab_read_file` | `path`, `timeoutSeconds?` | 文本内联 + 本地保存路径（二进制只给路径） | ✅ v0.5 阶段一 |
-| `matlab_session_status` | `deep?` | 状态 / 构建哈希 / 结构检查 / 可选 pwd+版本+工具箱 | ✅ v0.3 |
-| `matlab_upload_and_run` | `main`（本地 `.m`）, `files?`, `cwd?` | 上传后的执行输出（脚本在上传目录里跑） | ✅ v0.5 阶段二 |
+| `matlab_run` | `code`, `timeoutSeconds?` | 文本输出 + 截断提示 | ✅ online + local（v0.4） |
+| `matlab_screenshot` | `figure?` | PNG 文件路径 + 图片块（模型支持图像时） | ✅ online + local（v0.4） |
+| `matlab_read_file` | `path`, `timeoutSeconds?` | 文本内联 + 本地保存路径（二进制只给路径） | ✅ online + local（v0.4） |
+| `matlab_session_status` | `deep?` | 状态 / 构建哈希 / 结构检查 / 可选 pwd+版本+工具箱 | ✅ online + local（v0.4） |
+| `matlab_upload_and_run` | `main`（本地 `.m`）, `files?`, `cwd?` | 上传后的执行输出（脚本在上传目录里跑） | ✅ online + local（v0.4） |
 
 设计原则：**执行类工具一次调用返回完整可判断的结果**，不要让模型用 4-5 次调用拼一次执行
 （当前原型的往返成本就是教训）。
@@ -71,6 +75,7 @@
 | `download-failed` | Files 面板下载产物失败 | 产物收集按 v0.5 实测结论另做 |
 | `upload-failed` | 脚本/helper 没到 MATLAB 能找到的位置 | 刷新页面重进 IDE 后重试 |
 | `read-failed` | 回读 Drive 文件失败（不存在/超上限/不完整） | 检查路径是否纯 ASCII；拆小文件或手动下载 |
+| `local-unavailable` | 本机找不到 matlab / octave-cli，或显式 `localExecutable` 不可执行 | 安装 GNU Octave 或本地 MATLAB，或把 `backend` 设为 `online` |
 | `connect-failed` | 连上但收集执行上下文失败 | 刷新页面后重试 |
 
 ## 自检（专业性的关键）
@@ -118,13 +123,34 @@ Files 面板下载不可靠（见 FINDINGS §12），改用命令行窗口当数
 - 速度约 1.5–2 KB/s（受命令行窗口滚动区限制），单文件上限 256KB；
 - 远程路径必须纯 ASCII（命令行走键盘逐字符输入）。
 
+### 本地后端执行（v0.4）
+
+```
+matlab -batch "cd('<workdir>'); addpath('<workdir>'); dsh_local_driver_<tok>('<artifacts>', '<runDir>')"
+octave-cli --no-gui --silent --eval "<同上>"
+```
+
+- **发现阶段不启动引擎**：`discoverLocalEngine` 只查 PATH 与平台常见安装目录（版本目录取最新），
+  显式 `localExecutable` 不可用时直接报 `local-unavailable`；`auto` 找不到本地引擎回退 online；
+- **driver 脚本**：`evalc('run(''<绝对脚本路径>'')')` 捕获输出（脚本里的 `clear` 由子函数工作区承受，
+  不会清掉 driver 的 fid/路径），错误追加成 `[mrun] MATLAB 错误: …`；
+- **UTF-8 日志通道**：完整输出用 `fopen(...,'w','n','UTF-8')` 写 `artifacts/output.log`，这是权威正文；
+  stdout/stderr 重定向到文件只用于排错（Windows 控制台编码不可靠，且避免受限环境的管道问题）；
+- **图窗导出**：`findobj('Type','figure')` 按序导出 `fig_<n>.png`，MATLAB 优先
+  `exportgraphics(...,'Resolution',150)`、失败回退 `print`，Octave 用 `print`；单图失败不中断；
+- **进程管理**：超时/取消时 Windows 用 `taskkill /pid <pid> /T /F`，POSIX 用进程组 `SIGKILL`，
+  成功后清定时器与 abort 监听；退出码非 0 但 `output.log` 有内容时仍返回正文并附 note；
+- **产物保留**：成功运行保留临时工作目录供 `matlab_read_file` / `matlab_screenshot` 读取，
+  下一次运行开始时删除上一次目录；失败路径立即清理。
+
 ## 安全边界
 
 1. 只连 **localhost** 的 CDP 端口，且端口由用户自己启动的浏览器创建；
 2. 只操作可见界面与页面自身的渲染结果（不逆向 MATLAB Online 的 WebSocket 协议）；
 3. 不读取、不导出、不持久化任何 cookie 或凭据；
 4. 破坏性操作（删文件、清工作区）需要在工具层显式确认开关；
-5. 会话目录（profile）可随时整体删除，不留残留。
+5. 会话目录（profile）可随时整体删除，不留残留；
+6. 本地后端直接跑本机引擎，读取本地文件仅限工具显式请求的路径——不扫描、不收集其它文件。
 
 ## 路线图
 
@@ -134,7 +160,7 @@ Files 面板下载不可靠（见 FINDINGS §12），改用命令行窗口当数
 | `v0.1.1` ✅ | TypeScript 迁移：源码分层为 `src/cdp` + `src/matlab` + `src/cli`，`lib/` 为构建产物，新增 `node:test` 单测 |
 | `v0.2` ✅ | DSH bundle 骨架 + locale + 图标 + `matlab_run` 单工具（已安装验证） |
 | `v0.3` ✅ | `matlab_screenshot`（canvas 截图回传）+ `matlab_session_status` 自检 + 错误模型 + 输出截断提示（实测通过） |
-| `v0.4` | 未开始：本地后端（`matlab -batch` / Octave），Online 降为可选 |
+| `v0.4` ✅ | 本地后端（`matlab -batch` / `octave-cli --eval`）+ `backend=auto/online/local` 调度 + 本地图窗导出/回读/自检。**代码与单测完成；本机无 MATLAB/Octave，真实引擎待有环境的机器验证** |
 | `v0.5` ✅ | 产物收集：`matlab_read_file`（分块回读 + 校验和）、`matlab_upload_and_run`（上传脚本与数据后运行） |
 | `v1.0` | 双语文档、详情页、索引条目、CI 发布 |
 

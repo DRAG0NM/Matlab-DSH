@@ -65,7 +65,16 @@ export interface RunOptions {
 export type RunOutcome =
   | { kind: 'raw-ok'; output: string }
   | { kind: 'raw-timeout'; output: string }
-  | { kind: 'ok'; output: string; logName: string | null; fullChars: number | null }
+  | {
+      kind: 'ok';
+      output: string;
+      logName: string | null;
+      fullChars: number | null;
+      /** local 后端产物的完整路径；online 没有这个字段。 */
+      logPath?: string | null;
+      /** 本次结果由哪个后端产生；缺省按 online 处理。 */
+      backend?: 'online' | 'local';
+    }
   | { kind: 'timeout'; output: string }
   | { kind: 'pwd'; pwd: string };
 

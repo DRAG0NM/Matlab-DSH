@@ -24,24 +24,58 @@ import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attach
 
 import { isPlainAscii } from './utils.js'
 import { MatlabError, formatError, timeoutError } from './matlab/errors.js'
-import { looksLikeMissingHelper, parseOmittedChars, runRemote } from './matlab/run.js'
-import { captureFigures, type CapturedFigure } from './matlab/screenshot.js'
-import { formatStatus, probeSession, type SessionState } from './matlab/status.js'
-import { readRemoteFile } from './matlab/transfer.js'
+import { looksLikeMissingHelper, parseOmittedChars, runRemote, type RunOutcome } from './matlab/run.js'
+import { captureFigures, type CaptureResult, type CapturedFigure } from './matlab/screenshot.js'
+import { formatStatus, probeSession, type SessionState, type SessionStatus } from './matlab/status.js'
+import { readRemoteFile, type ReadRemoteResult } from './matlab/transfer.js'
+import { resolveBackend, type BackendConfig, type ResolvedBackend } from './matlab/backend.js'
+import {
+  captureLocalFigures,
+  probeLocalSession,
+  readLocalFile,
+  runLocal,
+  type LocalEngineOption,
+  type LocalRunResult,
+} from './matlab/local.js'
 
 export const name = 'dsh-matlab-online'
 export const inject = ['tools']
 
+/** `backend` 配置。 */
+export type BackendKind = 'auto' | 'online' | 'local'
+
 export const Config = Schema.object({
+  backend: Schema.union(['auto', 'online', 'local'] as const)
+    .default('auto')
+    .description("后端：auto（优先本地）| online（浏览器会话）| local（本机 MATLAB/Octave）"),
+  localEngine: Schema.union(['auto', 'matlab', 'octave'] as const)
+    .default('auto')
+    .description('local 后端优先查找的引擎：auto（MATLAB → Octave）| matlab | octave'),
+  localExecutable: Schema.string()
+    .default('')
+    .description('local 后端显式指定的 matlab / octave-cli 路径；非空时优先使用'),
   cdpPort: Schema.number().default(9222).description('本机 Edge 的 Chrome DevTools Protocol 调试端口'),
   frame: Schema.string().default('matlab-1b').description('MATLAB Online IDE iframe 的 origin 子串，用于定位执行上下文'),
   timeoutSeconds: Schema.number().default(180).description('单次执行的默认超时时间（秒）'),
 })
 
 interface ToolConfig {
-  cdpPort: number
-  frame: string
-  timeoutSeconds: number
+  /** 新字段全部可选：旧调用只传 cdpPort/frame/timeoutSeconds 也能工作。 */
+  backend?: BackendKind
+  localEngine?: LocalEngineOption
+  localExecutable?: string
+  cdpPort?: number
+  frame?: string
+  timeoutSeconds?: number
+}
+
+/** 测试注入点：默认全部指向真实实现，行为不变。 */
+export interface PluginDeps {
+  resolveBackend?: typeof resolveBackend
+  runLocal?: typeof runLocal
+  captureLocalFigures?: typeof captureLocalFigures
+  readLocalFile?: typeof readLocalFile
+  probeLocalSession?: typeof probeLocalSession
 }
 
 const textOutput = {
@@ -174,9 +208,12 @@ export function formatRunOutcome(outcome: Awaited<ReturnType<typeof runRemote>>,
     let text = body.length ? body : '(MATLAB 执行完成，没有输出)';
     if (outcome.kind === 'ok' && omitted !== null) {
       const total = outcome.fullChars !== null ? `完整 ${outcome.fullChars} 字符` : '完整输出';
-      const where = outcome.logName
-        ? `已写入 MATLAB Drive 的 ${outcome.logName}`
-        : '已写入 MATLAB Drive 的同名 .log 文件';
+      // local 后端的完整输出在本地临时目录；online 在 MATLAB Drive。
+      const where = outcome.logPath
+        ? `已写入本地文件 ${outcome.logPath}`
+        : outcome.logName
+          ? `已写入 MATLAB Drive 的 ${outcome.logName}`
+          : '已写入 MATLAB Drive 的同名 .log 文件';
       text += `\n\n（输出已省略前面 ${omitted} 字符；${total}${where}，可用 matlab_read_file 回读。）`;
     }
     return text;
@@ -184,18 +221,51 @@ export function formatRunOutcome(outcome: Awaited<ReturnType<typeof runRemote>>,
   throw new MatlabError('unknown', '收到无法处理的执行结果', '重试一次；仍失败请报告。')
 }
 
-export function apply(ctx: Context, config: ToolConfig) {
-  const connection = { port: config.cdpPort, frame: config.frame };
+/** 把本地运行结果转成 online RunOutcome 的 ok 形状，供 formatRunOutcome 统一渲染。 */
+function localRunOutcome(result: LocalRunResult): RunOutcome {
+  return {
+    kind: 'ok',
+    output: result.output,
+    logName: basename(result.logPath),
+    fullChars: result.fullChars,
+    logPath: result.logPath,
+    backend: 'local',
+  };
+}
+
+/** 把本地运行的非致命 note 附在正文末尾（超时/错误不会走到这里）。 */
+function withRunNotes(text: string, notes: readonly string[]): string {
+  if (!notes.length) return text;
+  return `${text}\n\n${notes.map((note) => `注意：${note}`).join('\n')}`;
+}
+
+export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
+  // 兼容旧调用：只传 {cdpPort, frame, timeoutSeconds} 时新字段走默认值。
+  const cfg: BackendConfig = {
+    backend: config.backend ?? 'auto',
+    localEngine: config.localEngine ?? 'auto',
+    localExecutable: config.localExecutable ?? '',
+    cdpPort: config.cdpPort ?? 9222,
+    frame: config.frame ?? 'matlab-1b',
+    timeoutSeconds: config.timeoutSeconds ?? 180,
+  };
+  const connection = { port: cfg.cdpPort, frame: cfg.frame };
+  const resolveBackendForCall = (): Promise<ResolvedBackend> => (deps.resolveBackend ?? resolveBackend)(cfg);
+  const runLocalTool = deps.runLocal ?? runLocal;
+  const captureLocalTool = deps.captureLocalFigures ?? captureLocalFigures;
+  const readLocalTool = deps.readLocalFile ?? readLocalFile;
+  const probeLocalTool = deps.probeLocalSession ?? probeLocalSession;
 
   ctx.tools.register(
     defineTool({
       name: 'matlab_run',
       description:
-        'Run MATLAB code in the user\'s own MATLAB Online session and return its command-window output. ' +
-        'The user must have MATLAB Online open and signed in, and their Edge must have been started with ' +
-        'remote debugging on the configured port; otherwise the call fails with an error that says what to do next. ' +
-        'Runs synchronously: the call returns after MATLAB reports the run finished or the timeout expires. ' +
-        'Long output may be truncated to the end of the command window; the full text is written to a .log file in MATLAB Drive.',
+        'Run MATLAB code in the configured backend and return its command-window output. With backend=online the code ' +
+        'runs in the user\'s own MATLAB Online session: the user must have MATLAB Online open and signed in, and their ' +
+        'Edge must have been started with remote debugging on the configured port. With backend=local (or auto when a ' +
+        'local engine is found) the code runs in the machine\'s own MATLAB / GNU Octave process. Runs synchronously: the ' +
+        'call returns after MATLAB reports the run finished or the timeout expires. Long output may be truncated; the ' +
+        'full text is written to a .log file (MATLAB Drive for online, a local temp path for local).',
       parameters: {
         code: {
           type: 'string' as const,
@@ -209,17 +279,32 @@ export function apply(ctx: Context, config: ToolConfig) {
       },
       output: textOutput,
       async execute(args, exec?: ToolRunContext) {
-        const timeoutMs = Math.max(5, args.timeoutSeconds ?? config.timeoutSeconds) * 1000
-        let outcome: Awaited<ReturnType<typeof runRemote>>;
+        const timeoutMs = Math.max(5, args.timeoutSeconds ?? cfg.timeoutSeconds) * 1000
+        let outcome: RunOutcome;
+        let notes: string[] = [];
         try {
-          outcome = await runRemote(
-            { mode: 'code', value: args.code, timeoutMs, cwd: null, quiet: true, signal: exec?.signal },
-            connection,
-          );
+          const resolved = await resolveBackendForCall();
+          if (resolved.kind === 'local') {
+            const result = await runLocalTool({
+              mode: 'code',
+              code: args.code,
+              cwd: null,
+              timeoutMs,
+              signal: exec?.signal,
+              engine: resolved.engine,
+            });
+            outcome = localRunOutcome(result);
+            notes = result.notes;
+          } else {
+            outcome = await runRemote(
+              { mode: 'code', value: args.code, timeoutMs, cwd: null, quiet: true, signal: exec?.signal },
+              connection,
+            );
+          }
         } catch (error) {
           throw new Error(formatError(error));
         }
-        return formatRunOutcome(outcome, timeoutMs);
+        return withRunNotes(formatRunOutcome(outcome, timeoutMs), notes);
       },
     }),
   )
@@ -228,24 +313,25 @@ export function apply(ctx: Context, config: ToolConfig) {
     defineTool({
       name: 'matlab_upload_and_run',
       description:
-        'Upload local files to the user\'s MATLAB Online session and run one of them as a MATLAB script. Use this when ' +
-        'the code already lives in .m files on the local machine, or when a script needs companion data files: all ' +
-        'listed files are uploaded together and the script runs with its own folder as the working directory, so ' +
-        'relative paths in the script find the uploaded data. Returns the command-window output like matlab_run.',
+        'Run one local .m script together with companion data files. With backend=online the files are uploaded to the ' +
+        'user\'s MATLAB Online session (online-only rule: file names and cwd must be plain ASCII because they are typed ' +
+        'into the command window). With backend=local the files are copied into a temporary run directory and executed ' +
+        'by the local MATLAB/Octave engine, so non-ASCII names are allowed. In both cases the script runs with the ' +
+        'uploaded/copied folder (or cwd) as the working directory, so relative paths find the data. Returns output like matlab_run.',
       parameters: {
         main: {
           type: 'string' as const,
           required: true as const,
-          description: 'Absolute local path of the .m script to upload and run. The file name must be plain ASCII (it is typed into the command window).',
+          description: 'Absolute local path of the .m script to run. Backend=online additionally requires a plain ASCII file name (it is typed into the command window); backend=local does not.',
         },
         files: {
           type: 'array' as const,
-          description: 'Additional local files to upload alongside the script (data files, helper functions).',
+          description: 'Additional local files to copy/upload alongside the script (data files, helper functions).',
           items: { type: 'string' as const },
         },
         cwd: {
           type: 'string' as const,
-          description: 'MATLAB folder to run in instead of the uploaded folder (ASCII path).',
+          description: 'Folder to run in instead of the script folder. online: a MATLAB Drive path that must be ASCII; local: a local directory path.',
         },
         timeoutSeconds: {
           type: 'number' as const,
@@ -264,14 +350,22 @@ export function apply(ctx: Context, config: ToolConfig) {
         if (!mainName.toLowerCase().endsWith('.m')) {
           throw uploadFailed(`main 必须是 .m 脚本：${mainName}`, '传一个本地 .m 文件路径。')
         }
-        if (!isPlainAscii(mainName)) {
+        // 先解析后端：纯 ASCII 只是 online 的浏览器键盘限制，local 不需要。
+        let resolved: ResolvedBackend
+        try {
+          resolved = await resolveBackendForCall()
+        } catch (error) {
+          throw new Error(formatError(error))
+        }
+        const online = resolved.kind === 'online'
+        if (online && !isPlainAscii(mainName)) {
           throw uploadFailed(
             `脚本文件名必须纯 ASCII（命令行走键盘逐字符输入）：${mainName}`,
             '把本地脚本改成 ASCII 文件名后重试。',
           )
         }
         // cwd 会被逐字符敲进命令行（与 run.ts 的规则一致），非 ASCII 会变成非法字符。
-        if (args.cwd && !isPlainAscii(args.cwd)) {
+        if (online && args.cwd && !isPlainAscii(args.cwd)) {
           throw uploadFailed(
             `cwd 含非 ASCII 字符，无法逐字符敲进 MATLAB 命令行：${args.cwd}`,
             '传纯 ASCII 的 MATLAB 文件夹路径（例如 /MATLAB Drive/work），或省略 cwd 让脚本在上传目录里运行。',
@@ -280,7 +374,7 @@ export function apply(ctx: Context, config: ToolConfig) {
         for (const file of args.files ?? []) {
           const name = basename(file)
           // 先校验文件名再 stat：非 ASCII 文件名即使存在也无法在命令行里引用。
-          if (!isPlainAscii(name)) {
+          if (online && !isPlainAscii(name)) {
             throw uploadFailed(
               `要上传的文件名必须纯 ASCII（命令行走键盘逐字符输入）：${name}`,
               '把文件改成 ASCII 文件名后重试。',
@@ -292,25 +386,41 @@ export function apply(ctx: Context, config: ToolConfig) {
             throw uploadFailed(`要上传的文件不存在：${file}`, '检查路径后重试。')
           }
         }
-        const timeoutMs = Math.max(5, args.timeoutSeconds ?? config.timeoutSeconds) * 1000
-        let outcome: Awaited<ReturnType<typeof runRemote>>;
+        const timeoutMs = Math.max(5, args.timeoutSeconds ?? cfg.timeoutSeconds) * 1000
+        let outcome: RunOutcome
+        let notes: string[] = []
         try {
-          outcome = await runRemote(
-            {
+          if (resolved.kind === 'local') {
+            // local：直接复制到临时目录执行，不做上传/检索那套浏览器协议。
+            const result = await runLocalTool({
               mode: 'file',
-              value: mainPath,
-              uploadFiles: args.files ?? [],
-              timeoutMs,
+              main: mainPath,
+              files: args.files ?? [],
               cwd: args.cwd ?? null,
-              quiet: true,
+              timeoutMs,
               signal: exec?.signal,
-            },
-            connection,
-          );
+              engine: resolved.engine,
+            });
+            outcome = localRunOutcome(result);
+            notes = result.notes;
+          } else {
+            outcome = await runRemote(
+              {
+                mode: 'file',
+                value: mainPath,
+                uploadFiles: args.files ?? [],
+                timeoutMs,
+                cwd: args.cwd ?? null,
+                quiet: true,
+                signal: exec?.signal,
+              },
+              connection,
+            );
+          }
         } catch (error) {
           throw new Error(formatError(error));
         }
-        return formatRunOutcome(outcome, timeoutMs);
+        return withRunNotes(formatRunOutcome(outcome, timeoutMs), notes);
       },
     }),
   )
@@ -319,14 +429,15 @@ export function apply(ctx: Context, config: ToolConfig) {
     defineTool({
       name: 'matlab_session_status',
       description:
-        'Check whether the user\'s MATLAB Online session is usable, without running MATLAB code: reports whether the ' +
-        'browser is signed in, whether the IDE is open, the IDE build hash, and whether the command-window structures ' +
-        'this plugin depends on are present. Set deep=true to also run one read-only probe that reports the working ' +
-        'folder, MATLAB release, and Signal/Control toolbox availability. Use this first when matlab_run fails.',
+        'Check whether the configured backend is usable, without running user code. online: reports whether the browser ' +
+        'is signed in, whether the IDE is open, the IDE build hash, and whether the command-window structures exist. ' +
+        'local: reports the discovered MATLAB/Octave engine, its path/version, and whether the official matlab-mcp-server ' +
+        'was detected. Set deep=true to also run one read-only probe (release / toolbox, or engine version). Use this ' +
+        'first when matlab_run fails.',
       parameters: {
         deep: {
           type: 'boolean' as const,
-          description: 'Also run a read-only MATLAB probe (working folder, release, toolbox licenses). Clears the command window.',
+          description: 'Also run a read-only MATLAB probe (online: working folder/release/licenses; local: engine version). Clears/uses one engine run.',
         },
       },
       output: {
@@ -362,6 +473,17 @@ export function apply(ctx: Context, config: ToolConfig) {
                 error: { type: 'string' as const, required: true as const },
               },
             },
+            backend: { type: 'string' as const, required: true as const, description: 'online | local' },
+            engine: {
+              type: 'object' as const,
+              additionalProperties: false,
+              properties: {
+                kind: { type: 'string' as const, required: true as const, description: 'matlab | octave' },
+                executable: { type: 'string' as const, required: true as const },
+                version: { type: 'string' as const },
+              },
+            },
+            mcpServer: { type: 'string' as const, description: '检测到的官方 matlab-mcp-server 路径（local 才检查）' },
             notes: {
               type: 'array' as const,
               required: true as const,
@@ -382,13 +504,35 @@ export function apply(ctx: Context, config: ToolConfig) {
               structures: value.structures,
               server: value.server ?? null,
               notes: value.notes,
+              backend: value.backend as 'online' | 'local',
+              engine: value.engine
+                ? {
+                    kind: value.engine.kind as 'matlab' | 'octave',
+                    executable: value.engine.executable,
+                    version: value.engine.version ?? null,
+                  }
+                : undefined,
+              mcpServer: value.mcpServer ?? null,
             }),
           },
         ],
       },
       async execute(args, exec?: ToolRunContext) {
         try {
-          const status = await probeSession(connection, { deep: args.deep === true, signal: exec?.signal });
+          const resolved = await resolveBackendForCall();
+          const status =
+            resolved.kind === 'local'
+              ? await probeLocalTool(resolved.engine, { deep: args.deep === true, signal: exec?.signal })
+              : await probeSession(connection, { deep: args.deep === true, signal: exec?.signal });
+          // auto 模式要明确告诉模型这次实际选了哪个后端，避免误判失败原因。
+          if (cfg.backend === 'auto') status.notes.push(`auto 选择了 ${resolved.kind} 后端。`);
+          const engine = status.engine
+            ? {
+                kind: status.engine.kind,
+                executable: status.engine.executable,
+                ...(status.engine.version ? { version: status.engine.version } : {}),
+              }
+            : undefined;
           return {
             state: status.state,
             pageTitle: status.pageTitle,
@@ -398,6 +542,9 @@ export function apply(ctx: Context, config: ToolConfig) {
             buildKnown: status.buildKnown,
             structures: status.structures,
             ...(status.server ? { server: status.server } : {}),
+            backend: status.backend ?? resolved.kind,
+            ...(engine ? { engine } : {}),
+            ...(status.mcpServer ? { mcpServer: status.mcpServer } : {}),
             notes: status.notes,
           };
         } catch (error) {
@@ -410,11 +557,10 @@ export function apply(ctx: Context, config: ToolConfig) {
   ctx.tools.register(
     defineTool({
       name: 'matlab_screenshot',      description:
-        'Capture the figure windows open in the user\'s MATLAB Online session as PNG images and return them with the ' +
-        'result, so plots and waveforms can be inspected directly. Each figure\'s on-screen rendering is exported at ' +
-        'device-pixel resolution exactly as the user sees it; this is much faster than exporting from MATLAB. Call this ' +
-        'after code that draws figures. The .png files are also written to the user\'s local screenshot folder and ' +
-        'listed in the result.',
+        'Capture the figure windows produced by the last run as PNG images and return them with the result, so plots and ' +
+        'waveforms can be inspected directly. online exports each figure\'s on-screen canvas at device-pixel resolution; ' +
+        'local reads the PNGs the driver exported from MATLAB/Octave. Call this after code that draws figures. The .png ' +
+        'files are also written to disk (screenshot folder for online, the local run directory) and listed in the result.',
       parameters: {
         figure: {
           type: 'integer' as const,
@@ -473,13 +619,17 @@ export function apply(ctx: Context, config: ToolConfig) {
         },
       },
       async execute(args, exec?: ToolRunContext) {
-        let captured;
+        let captured: CaptureResult
         try {
-          captured = await captureFigures({
-            figure: args.figure ?? null,
-            connection,
-            signal: exec?.signal,
-          });
+          const resolved = await resolveBackendForCall();
+          captured =
+            resolved.kind === 'local'
+              ? await captureLocalTool({ figure: args.figure ?? null, signal: exec?.signal })
+              : await captureFigures({
+                  figure: args.figure ?? null,
+                  connection,
+                  signal: exec?.signal,
+                });
         } catch (error) {
           throw new Error(formatError(error));
         }
@@ -515,15 +665,16 @@ export function apply(ctx: Context, config: ToolConfig) {
     defineTool({
       name: 'matlab_read_file',
       description:
-        'Read one file from the user\'s MATLAB Drive back to the local machine. Use it to retrieve data a run produced ' +
-        '(CSV/JSON/text/LOG). UTF-8 text is returned inline (long text truncated with a note); non-text bytes are saved ' +
-        'locally and only the path is returned. Small files come back in seconds; it is meant for artifacts up to a few ' +
-        'hundred KB, not for large binaries. The remote path must be plain ASCII.',
+        'Read one file back to the local machine. Use it to retrieve data a run produced (CSV/JSON/text/LOG). online ' +
+        'reads from MATLAB Drive through the command window (path must be plain ASCII, single file up to 256KB); local ' +
+        'reads the local file directly (absolute path, or relative to the last run folder), and non-ASCII paths are ' +
+        'allowed. UTF-8 text is returned inline (long text truncated with a note); non-text bytes are saved locally and ' +
+        'only the path is returned.',
       parameters: {
         path: {
           type: 'string' as const,
           required: true as const,
-          description: 'Path in MATLAB Drive, absolute (e.g. /MATLAB Drive/out.csv) or relative to the current folder. Must be ASCII.',
+          description: 'online: path in MATLAB Drive (absolute or relative), must be ASCII. local: local file path (absolute, or relative to the last run folder; non-ASCII allowed).',
         },
         timeoutSeconds: {
           type: 'number' as const,
@@ -551,14 +702,18 @@ export function apply(ctx: Context, config: ToolConfig) {
       },
       async execute(args, exec?: ToolRunContext) {
         const timeoutMs = Math.max(30, args.timeoutSeconds ?? 180) * 1000;
-        let result;
+        let result: ReadRemoteResult;
         try {
-          result = await readRemoteFile({
-            remotePath: args.path,
-            connection,
-            timeoutMs,
-            signal: exec?.signal,
-          });
+          const resolved = await resolveBackendForCall();
+          result =
+            resolved.kind === 'local'
+              ? await readLocalTool(args.path, { signal: exec?.signal })
+              : await readRemoteFile({
+                  remotePath: args.path,
+                  connection,
+                  timeoutMs,
+                  signal: exec?.signal,
+                });
         } catch (error) {
           throw new Error(formatError(error));
         }
