@@ -57,6 +57,11 @@ export interface RunOptions {
   quiet: boolean;
   /** 额外要上传的本地文件（与主脚本一起落到 MATLAB Online 的当前上传目录）。 */
   uploadFiles?: readonly string[];
+  /**
+   * 运行成功后清理插件生成的一次性脚本（只有 code 模式会生效；file/run 模式
+   * 永远不删用户文件）。缺省视为 true。
+   */
+  cleanupTempScripts?: boolean;
   /** 可选取消信号。 */
   signal?: AbortSignal;
 }
@@ -178,7 +183,7 @@ export function looksLikeMissingUpload(output: string, scriptName: string): bool
 }
 
 /** 构造「从任意目录找回上传文件并执行」的自愈命令。 */
-export function buildSearchRunCommand(scriptName: string, token: string): string {
+export function buildSearchRunCommand(scriptName: string, token: string, cleanupScript = false): string {
   const escaped = scriptName.replace(/'/g, "''");
   return [
     'clc',
@@ -186,8 +191,24 @@ export function buildSearchRunCommand(scriptName: string, token: string): string
     `if ~isempty(f), addpath(f(1).folder, '-begin'); end`,
     `h = [dir('**/dsh_run.m'); dir('/MATLAB Drive/**/dsh_run.m')]`,
     `if ~isempty(h), addpath(h(1).folder, '-begin'); end`,
-    `dsh_run('${escaped}', '${token}')`,
+    `dsh_run('${escaped}', '${token}', '', ${cleanupScript ? 'true' : 'false'})`,
   ].join('; ');
+}
+
+/**
+ * 构造 code 模式（上传临时脚本后按名运行）的短命令。
+ *
+ * cleanupScript 只应在 code 模式为 true：file/run 模式传入的脚本可能是用户自己的
+ * .m，绝不能删。dsh_run 的第 4 个参数默认 false，这里显式写成 true/false 便于排查。
+ */
+export function buildCodeRunCommand(
+  scriptName: string,
+  token: string,
+  options: { cwd?: string | null; cleanupScript?: boolean } = {},
+): string {
+  const escaped = scriptName.replace(/'/g, "''");
+  const cd = options.cwd ? `cd(${JSON.stringify(options.cwd)}); ` : '';
+  return `clc; ${cd}dsh_run('${escaped}', '${token}', '', ${options.cleanupScript === true ? 'true' : 'false'})`;
 }
 
 /**
@@ -479,7 +500,10 @@ export async function runRemote(
     const command =
       mode === 'file'
         ? buildUploadRunCommand(scriptName, token, options.cwd)
-        : `clc; ${options.cwd ? `cd(${JSON.stringify(options.cwd)}); ` : ''}dsh_run('${scriptName}', '${token}')`;
+        : buildCodeRunCommand(scriptName, token, {
+            cwd: options.cwd,
+            cleanupScript: mode === 'code' && options.cleanupTempScripts !== false,
+          });
     await typeAndVerify(cdp, ctx.id, command, 2, signal);
     await cdp.press('Enter', signal);
 
@@ -498,7 +522,13 @@ export async function runRemote(
       if (mode !== 'file' && looksLikeMissingUpload(result.output, scriptName)) {
         const retryToken = randomToken();
         await focusCommandWindow(cdp, ctx.id, signal);
-        await typeAndVerify(cdp, ctx.id, buildSearchRunCommand(scriptName, retryToken), 2, signal);
+        await typeAndVerify(
+          cdp,
+          ctx.id,
+          buildSearchRunCommand(scriptName, retryToken, mode === 'code' && options.cleanupTempScripts !== false),
+          2,
+          signal,
+        );
         await cdp.press('Enter', signal);
         const retried = await waitForSentinels(cdp, ctx.id, retryToken, options.timeoutMs, signal);
         if (retried.status === 'ok') {

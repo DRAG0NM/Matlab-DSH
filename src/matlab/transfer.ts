@@ -42,6 +42,12 @@ export interface ReadRemoteOptions {
   timeoutMs?: number;
   /** 允许回读的最大字节数，默认 256KB。 */
   maxBytes?: number;
+  /**
+   * 回读成功后清理本次上传的一次性 helper（`dsh_readfile_<tok>.m`）。
+   * 缺省视为 true；只在**确认数据完整**之后才删，避免重读时找不到 helper。
+   * `.log` 与用户文件永远不动。
+   */
+  cleanupTempScripts?: boolean;
   /** 可选取消信号：DSH 宿主取消任务时立即停止上传/输入/轮询。 */
   signal?: AbortSignal;
 }
@@ -113,6 +119,18 @@ export function buildReadCommand(
     `addpath(r(i).folder, '-begin')`,
     `${functionName}('${escaped}', '${token}', ${options.blockBytes}, ${options.pauseSeconds}, ${options.maxBytes})`,
   ].join('; ');
+}
+
+/**
+ * 构造「删除本次一次性 helper」的命令。
+ *
+ * 用 `which` 找绝对路径：上一条读取命令刚做过 `addpath(r(i).folder, '-begin')`，
+ * 同一会话里 which 能稳定命中，不需要再递归 dir 一遍。找不到就什么都不做
+ * （清理是 best-effort，不影响已回读的数据）。
+ */
+export function buildReadHelperCleanupCommand(functionName: string): string {
+  const escaped = functionName.replace(/'/g, "''");
+  return `p = which('${escaped}'); if ~isempty(p), delete(p); end`;
 }
 
 /** 解析一行命令行输出，累积到 ParsedRead（纯函数，便于单测）。 */
@@ -245,6 +263,26 @@ async function collectRead(
 }
 
 /**
+ * 回读成功后删除本次上传的一次性 helper。
+ *
+ * 只按 helper 的精确函数名删除（文件名带唯一 token），不碰用户文件与 .log；
+ * 命令失败或 helper 已被移走都不影响已经回读的数据。
+ */
+async function cleanupReadHelper(
+  session: Awaited<ReturnType<typeof openReadySession>>,
+  ctxId: number,
+  helperName: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await focusCommandWindow(session.cdp, ctxId, signal);
+  await ensureCleanCommandLine(session.cdp, ctxId, 3, signal);
+  await typeAndVerify(session.cdp, ctxId, buildReadHelperCleanupCommand(helperName), 2, signal);
+  await session.cdp.press('Enter', signal);
+  // 给命令行一点时间执行 delete，避免紧接着的下一次输入与它抢焦点。
+  await sleep(250, signal);
+}
+
+/**
  * 从 MATLAB Online 回读一个文件到本地。
  *
  * @throws MatlabError `read-failed`（含「文件不存在」「超过上限」「内容不完整」）
@@ -306,6 +344,11 @@ export async function readRemoteFile(options: ReadRemoteOptions): Promise<ReadRe
         await mkdir(dir, { recursive: true });
         const savedPath = join(dir, safeLocalName(options.remotePath));
         await writeFile(savedPath, data);
+        // 数据已完整落盘，才删本次 helper：重读路径需要 helper 还在，所以不能
+        // 在 helper 自己结束时删。失败只影响清理，不影响回读结果。
+        if (options.cleanupTempScripts !== false) {
+          await cleanupReadHelper(session, ide.id, helperName, signal).catch(() => {});
+        }
         return { data, attempts: attempt, savedPath };
       }
       // 未收全：清屏后换新 token 重读（块间隔逐次放慢）。

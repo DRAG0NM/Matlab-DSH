@@ -1,11 +1,14 @@
-function dsh_run(fname, tok, runDir)
+function dsh_run(fname, tok, runDir, cleanupScript)
 %DSH_RUN  在隔离工作区运行一个 .m 脚本，把完整输出写入日志文件。
 %   命令行窗口只保留约 900 字符的滚动区，长输出会把开始哨兵挤出去，
 %   所以完整输出必须落盘，窗口里只保证"结束哨兵"可见。
 %
-%   fname  : 要运行的脚本（相对当前文件夹，或绝对路径）
-%   tok    : 本次运行的唯一标记
-%   runDir : 可选，运行期间临时切换到的目录（脚本与同目录数据文件的常见用法）
+%   fname         : 要运行的脚本（相对当前文件夹，或绝对路径）
+%   tok           : 本次运行的唯一标记
+%   runDir        : 可选，运行期间临时切换到的目录（脚本与同目录数据文件的常见用法）
+%   cleanupScript : 可选，默认 false。为 true 时运行结束后删除本次上传的一次性
+%                   脚本（只由驱动在 code 模式传 true；用户自己的 .m 永远不删，
+%                   .log 也保留）。失败静默忽略。
 %
 % 为什么需要 runDir：上传的脚本可能落在 Files 面板的当前目录，而不是 MATLAB 的
 % pwd；脚本里用相对路径读同目录的数据文件时会找不到。这里在隔离工作区里临时
@@ -13,8 +16,28 @@ function dsh_run(fname, tok, runDir)
     if nargin < 3
         runDir = '';
     end
+    if nargin < 4
+        cleanupScript = false;
+    end
     beginMark = ['<<<DSH', ':B:', tok, '>>>'];
     endMark   = ['<<<DSH', ':E:', tok, '>>>'];
+
+    % 清理目标在 pwd 还是原目录时先解析成绝对路径：脚本自己可能 cd 到别处，
+    % 运行结束后再按相对路径找会落空。
+    scriptPath = '';
+    if cleanupScript
+        try
+            scriptPath = which(fname);
+            if isempty(scriptPath)
+                d = dir(fname);
+                if ~isempty(d)
+                    scriptPath = fullfile(d(1).folder, d(1).name);
+                end
+            end
+        catch
+            scriptPath = '';
+        end
+    end
 
     % 窗口显示预算：.commandWindowView 滚动区实测约 883 字符（FINDINGS §8）。
     % 正文预算按实际打印字符（含每行换行）计，保证整块约 690 以内：
@@ -65,6 +88,14 @@ function dsh_run(fname, tok, runDir)
             fprintf('%s\n', shown{:});
         end
         fprintf(['[dsh_run] 完整输出已写入 ', logName, '（%d 字符）\n'], numel(out));
+        % 摘要与落盘提示都打完之后再删一次性脚本；删除失败不影响结果（脚本可能被
+        % 占用或已被用户移走），所以静默忽略。
+        if ~isempty(scriptPath)
+            try
+                delete(scriptPath);
+            catch
+            end
+        end
         fprintf('\n%s\n', endMark);
     finally
         if moved

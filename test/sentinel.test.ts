@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   UPLOAD_MISS_MARKER,
+  buildCodeRunCommand,
   buildRawCommand,
   buildSearchRunCommand,
   buildUploadRunCommand,
@@ -132,7 +133,31 @@ test('buildSearchRunCommand：检索脚本所在文件夹后按名调用 helper'
   assert.ok(command.includes("addpath(f(1).folder, '-begin')"));
   assert.ok(command.includes("dir('**/dsh_run.m')"), 'helper 也要能找回');
   assert.ok(command.includes("addpath(h(1).folder, '-begin')"));
-  assert.ok(command.includes("dsh_run('dsh_code_abc.m', 'tok123')"));
+  assert.ok(
+    command.includes("dsh_run('dsh_code_abc.m', 'tok123', '', false)"),
+    '默认不清理（只有 code 模式显式开启）',
+  );
+});
+
+test('buildSearchRunCommand：code 模式开启清理时把 true 传给 dsh_run', () => {
+  const command = buildSearchRunCommand('dsh_code_abc.m', 'tok123', true);
+  assert.ok(command.includes("dsh_run('dsh_code_abc.m', 'tok123', '', true)"));
+});
+
+test('buildCodeRunCommand：code 模式默认清理，file/run 由调用方传 false', () => {
+  const cleanup = buildCodeRunCommand('dsh_code_abc.m', 'tok123', { cleanupScript: true });
+  assert.ok(cleanup.includes("dsh_run('dsh_code_abc.m', 'tok123', '', true)"));
+  assert.ok(!cleanup.includes('cd('), '没有 cwd 时不要插入 cd');
+
+  const keep = buildCodeRunCommand('demo.m', 'tok9', { cleanupScript: false });
+  assert.ok(keep.includes("dsh_run('demo.m', 'tok9', '', false)"));
+
+  const withCwd = buildCodeRunCommand('dsh_code_abc.m', 'tok123', {
+    cwd: "/MATLAB Drive/it's",
+    cleanupScript: true,
+  });
+  assert.ok(withCwd.startsWith("clc; cd(\"/MATLAB Drive/it's\"); "));
+  assert.ok(withCwd.includes("dsh_run('dsh_code_abc.m', 'tok123', '', true)"));
 });
 
 test('looksLikeMissingHelper：识别 helper 未上传成功的报错', () => {

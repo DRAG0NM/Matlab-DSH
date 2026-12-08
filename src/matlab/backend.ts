@@ -26,6 +26,8 @@ export interface BackendConfig {
   cdpPort: number;
   frame: string;
   timeoutSeconds: number;
+  /** 运行后清理插件生成的一次性脚本；缺省视为 true。 */
+  cleanupTempScripts?: boolean;
 }
 
 /** 调度结果。 */

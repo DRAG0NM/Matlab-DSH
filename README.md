@@ -56,6 +56,7 @@ DSH → 插件 → 添加插件 → 选择本目录
 | `backend` | `auto` | `auto`（优先本地，找不到回退 online）\| `online` \| `local` |
 | `localEngine` | `auto` | `auto`（MATLAB → Octave）\| `matlab` \| `octave` |
 | `localExecutable` | `''` | 显式指定 `matlab` / `octave-cli` 的完整路径；非空时优先使用 |
+| `cleanupTempScripts` | `true` | 运行结束后清理插件生成的一次性脚本（`dsh_code_*.m` / `dsh_readfile_*.m`）；不删 `.log`，也绝不碰用户自己的 `.m` |
 | `cdpPort` | `9222` | 本机 Edge 的 CDP 调试端口（仅 online 用） |
 | `frame` | `matlab-1b` | IDE iframe 的 origin 子串，用于定位执行上下文（仅 online 用） |
 | `timeoutSeconds` | `180` | 单次执行默认超时；出图多的脚本要调大 |
@@ -116,6 +117,7 @@ DSH → 插件 → 添加插件 → 选择本目录
 | 图窗截图 | ✅ 两个图窗逐张导出，770×800 设备像素，所见即所得；3 图窗与渲染恢复后均通过 |
 | 产物回读 | ✅ 文本/二进制文件经命令行窗口分块回传 + 校验和验证；20KB 文件约 23s，字节级一致 |
 | 脚本上传 | ✅ 本地 `.m` + 数据文件一起上传运行，脚本能读到同目录数据；脚本报错信息正确返回 |
+| 窗口预算与临时脚本清理 | ✅ R2026b（构建 R427387d161、Edge 143）真机：300 行短行与单行 1200 字符时「已省略前面 N 字符」标记均可见、`.log` 完整；删除一次性 `dsh_code_*.m` 后上传/运行正常，`cleanupTempScripts` 默认开启 |
 | 错误路径 | ✅ 未登录、无图窗、序号越界、文件不存在/过大/非 ASCII 路径都返回带「下一步」的错误码 |
 
 图窗截图不经过 `exportgraphics` 与文件下载：IDE 里每个图窗就是一个

@@ -70,6 +70,8 @@ test('Config：backends 默认值与可选枚举', () => {
   assert.equal(config.backend, 'auto');
   assert.equal(config.localEngine, 'auto');
   assert.equal(config.localExecutable, '');
+  assert.equal(config.cleanupTempScripts, true, '一次性脚本清理默认开启');
+  assert.equal(Config({ cleanupTempScripts: false }).cleanupTempScripts, false);
   assert.equal(Config({ backend: 'local' }).backend, 'local');
   assert.equal(Config({ backend: 'online' }).backend, 'online');
   assert.equal(Config({ localEngine: 'octave' }).localEngine, 'octave');

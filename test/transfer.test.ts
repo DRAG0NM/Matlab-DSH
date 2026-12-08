@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   buildReadCommand,
+  buildReadHelperCleanupCommand,
   decodeReadResult,
   parseReadWindow,
   prepareReadHelper,
@@ -52,6 +53,18 @@ test('buildReadCommand：按最新副本定位 helper，路径里的单引号被
   assert.ok(command.includes("max([r.datenum])"));
   assert.ok(command.includes("addpath(r(i).folder, '-begin')"));
   assert.ok(command.includes("dsh_readfile_x('it''s/a.csv', 'tok1', 256, 0.18, 1024)"));
+});
+
+test('buildReadHelperCleanupCommand：按精确函数名删除本次 helper', () => {
+  const command = buildReadHelperCleanupCommand('dsh_readfile_ab12cd');
+  assert.equal(command, "p = which('dsh_readfile_ab12cd'); if ~isempty(p), delete(p); end");
+  // which 找不到时什么都不做：清理是 best-effort，不能报错打断回读。
+  assert.ok(command.includes('if ~isempty(p)'));
+  // 函数名里的单引号要转义（正常不会出现，防御性覆盖）。
+  assert.equal(
+    buildReadHelperCleanupCommand("dsh_readfile_a'b"),
+    "p = which('dsh_readfile_a''b'); if ~isempty(p), delete(p); end",
+  );
 });
 
 test('parseReadWindow：解析块、总数、校验和与结束标记', () => {

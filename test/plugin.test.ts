@@ -49,6 +49,7 @@ test('Config：默认值与文档一致', () => {
     backend: 'auto',
     localEngine: 'auto',
     localExecutable: '',
+    cleanupTempScripts: true,
     cdpPort: 9222,
     frame: 'matlab-1b',
     timeoutSeconds: 180,
