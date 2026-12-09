@@ -46,11 +46,13 @@
 
 | 工具 | 入参 | 返回 | 状态 |
 |---|---|---|---|
-| `matlab_run` | `code`, `timeoutSeconds?` | 文本输出 + 截断提示 | ✅ online + local（v0.4） |
-| `matlab_screenshot` | `figure?` | PNG 文件路径 + 图片块（模型支持图像时） | ✅ online + local（v0.4） |
-| `matlab_read_file` | `path`, `timeoutSeconds?` | 文本内联 + 本地保存路径（二进制只给路径） | ✅ online + local（v0.4） |
-| `matlab_session_status` | `deep?` | 状态 / 构建哈希 / 结构检查 / 可选 pwd+版本+工具箱 | ✅ online + local（v0.4） |
-| `matlab_upload_and_run` | `main`（本地 `.m`）, `files?`, `cwd?` | 上传后的执行输出（脚本在上传目录里跑） | ✅ online + local（v0.4） |
+| `matlab_run` | `code`, `timeoutSeconds?`, `persistWorkspace?` | 文本输出 + 截断提示 | ✅ online + local（v1.0） |
+| `matlab_upload_and_run` | `main`（本地 `.m`）, `files?`, `cwd?`, `persistWorkspace?` | 上传后的执行输出（脚本在上传目录里跑） | ✅ online + local（v1.0） |
+| `matlab_check_code` | `code` 或 `path`, `timeoutSeconds?` | 结构化 `issues`（line/column/severity/message）+ count | ✅ online + local（v1.0） |
+| `matlab_workspace` | `timeoutSeconds?` | 变量元数据（name/size/class/bytes），不含矩阵内容 | ✅ online + local（v1.0） |
+| `matlab_screenshot` | `figure?`, `highRes?`, `dpi?` | PNG 文件路径 + 图片块（模型支持图像时） | ✅ online + local（v1.0） |
+| `matlab_read_file` | `path`, `timeoutSeconds?` | 文本内联 + 本地保存路径（二进制只给路径） | ✅ online + local（v1.0） |
+| `matlab_session_status` | `deep?` | 状态 / 构建哈希 / 结构检查 / 可选 pwd+版本+工具箱 | ✅ online + local（v1.0） |
 
 设计原则：**执行类工具一次调用返回完整可判断的结果**，不要让模型用 4-5 次调用拼一次执行
 （当前原型的往返成本就是教训）。
@@ -150,6 +152,50 @@ octave-cli --no-gui --silent --eval "<同上>"
 - **产物保留**：成功运行保留临时工作目录供 `matlab_read_file` / `matlab_screenshot` 读取，
   下一次运行开始时删除上一次目录；失败路径立即清理。
 
+### 工作区持久化（v1.0-alpha）
+
+默认每次执行都是隔离的（Online 跑在 helper 的函数帧里，Local 跑在独立进程里）。`persistWorkspace: true`
+时改为跨调用保留变量，两种后端的实现不同：
+
+- **Online**：`dsh_run(..., persistBase=true)` 用 `evalin('base', ...)` 在 MATLAB base 工作区执行脚本，
+  变量留在 base；`matlab_workspace` 通过一条 raw 命令把 base 的 `whos` 元数据写成 JSON 文件，
+  再经 `matlab_read_file` 回读（从不取矩阵内容）。探测命令的所有返回值都接进 `dshv_*` 临时变量并统一
+  `clear`，保证不污染用户的 `ans` / `i` / `p` / `r`。
+- **Local**：引擎进程本身无状态，`persistWorkspace` 用**原子 `.mat` 快照**——每次运行前 `load` 上一份快照，
+  运行结束后 `save` 到下一份路径再原子替换；函数句柄、图形句柄等不可序列化对象会跳过并写入 note。
+  `matlab_workspace` 报告该快照的变量元数据。
+
+### 非 ASCII 路径透明中转（v1.0-alpha）
+
+命令行只能逐字符输入 ASCII，但用户脚本/数据/产物经常是中文名。v1.0-alpha 在两个方向做了透明处理：
+
+- **上传**：`matlab_upload_and_run` 先把非 ASCII 文件以唯一 ASCII 别名（`dsh_alias_<tok>_<idx>.<ext>`）上传，
+  再在 MATLAB 侧 `copyfile`/`movefile` 恢复成原名；`finally` 里无论成功失败都清理别名与中转文件；
+- **回读**：`matlab_read_file` 把非 ASCII 远程路径编码成**纯 ASCII 的 MATLAB 表达式**（char 码拼接）传给
+  helper，因此命令行里不出现中文字符；本地保存仍用原始文件名。
+
+真机实测：中文脚本 + 中文数据上传运行约 2.8 s，中文结果文件回读约 3.6 s，内容字节一致。
+
+### 高清报告图导出（v1.0-alpha）
+
+`matlab_screenshot({ highRes: true, dpi: 72–600 })` 不复用 canvas，而是让 MATLAB 自己导出：
+
+1. `exportgraphics(fig, '/MATLAB Drive/dsh_highres_stage_<tok>_<idx>.png', 'Resolution', dpi)`；
+2. `copyfile` 成最终文件 `dsh_highres_<tok>_<idx>.png`；
+3. 经回读通道取回**副本**（`exportgraphics` 产物在 MATLAB Drive 上可能 `fread` 直接返回 EOF，副本可读；
+   见 FINDINGS §15.7）；
+4. `finally` 里删除 stage 与最终文件，本地只保留下载后的 PNG。
+
+真机实测 300 dpi：1965×1575、约 91 KB/张，单图约 31 s（4 图约 188 s）；canvas 模式约 75 ms。
+
+### 静态检查与工作区查询（v1.0-alpha）
+
+- `matlab_check_code`：把 `code` 写成临时 `.m`（或直接用 `path`）→ MATLAB `checkcode` / Octave parser →
+  结果先包成数组再 `jsonencode` 写入文件回读（避免 1×1 struct 退化成对象，见 FINDINGS §15.6）；
+  临时脚本在 `finally` 中删除。
+- `matlab_workspace`：Online 走 base `whos` 元数据文件；Local 读 `.mat` 快照。两者都只返回
+  `name/size/class/bytes`，不返回矩阵内容；探测自身不污染工作区。
+
 ## 安全边界
 
 1. 只连 **localhost** 的 CDP 端口，且端口由用户自己启动的浏览器创建；
@@ -169,7 +215,8 @@ octave-cli --no-gui --silent --eval "<同上>"
 | `v0.3` ✅ | `matlab_screenshot`（canvas 截图回传）+ `matlab_session_status` 自检 + 错误模型 + 输出截断提示（实测通过） |
 | `v0.4` ✅ | 本地后端（`matlab -batch` / `octave-cli --eval`）+ `backend=auto/online/local` 调度 + 本地图窗导出/回读/自检。**代码与单测完成；本机无 MATLAB/Octave，真实引擎待有环境的机器验证** |
 | `v0.5` ✅ | 产物收集：`matlab_read_file`（分块回读 + 校验和）、`matlab_upload_and_run`（上传脚本与数据后运行） |
-| `v1.0` | 双语文档、详情页、索引条目、CI 发布 |
+| `v1.0-alpha` ✅ | 7 工具（+`matlab_check_code` / `matlab_workspace`）、`persistWorkspace`、`Input.insertText` 快路径、helper 版本门禁、480B/0.08s 回读、Unicode 透明中转、`highRes` 报告图、`cleanupTempScripts`；双语 README 与第三方声明 |
+| `v1.0` | 视觉素材与发版开关（version/private/Pages）待定；真实本地 MATLAB/Octave 实机回归 |
 
 ## 未决问题
 

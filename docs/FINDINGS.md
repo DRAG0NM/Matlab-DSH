@@ -384,3 +384,87 @@ Files 面板下载不可靠（§12），但又必须把 MATLAB Drive 里的产�
 - [ ] 图窗在隐藏期间被程序改动后，canvas 里是否为最新画面（当前按"所见即所得"处理）
 - [ ] 回读通道在页面后台节流时的漏块率（当前靠校验+重读兜底）
 
+## 15. Wave 0–3 真机补充（2026-12-08，R2026b / 构建 R427387d161 / Edge 143）
+
+Wave 0–3 的实现与验收在真实 Edge 9222 + MATLAB Online 上完成，以下是本轮新增的实测事实与坑。
+
+### 15.1 Dojo 命令行 textarea 的尾随换行
+
+`textarea.keyCapture[aria-label="Command Window"]` 的 `value` 在输入一条命令后**总会带一个尾随 `\n`**：
+
+- 空闲时形如 `"就绪提示符\n"`（长度 7）；
+- 输入 `clc; disp(7)` 后形如 `"就绪提示符 clc; disp(7)\n"`（长度 19，最后 3 个字符是 `"7)\n"`）。
+
+因此输入校验不能用 `value.endsWith(text)`（会永远为假，表现为所有命令都报 `input-failed`），
+必须先 `replace(/[\r\n]+$/, '')` 再比对（或直接 `includes`）。
+
+### 15.2 `Input.insertText` 对比逐字 `typeText`
+
+在同一会话、同一命令下实测（墙钟）：
+
+| 方式 | 命令长度 | 成功 | 注入耗时 | 端到端 |
+|---|---|---|---|---|
+| `Input.insertText` | 116 字符 | 5/5 | 约 6 ms | 681 ms |
+| `typeText`（逐字符） | 116 字符 | 5/5 | 2933 ms | 3736 ms |
+| `Input.insertText` | 403 字符 | 5/5 | 约 5 ms | 1028 ms |
+| `typeText`（逐字符） | 403 字符 | 5/5 | 6580 ms | 8030 ms |
+
+- 两种方式都没有丢字符或错序，`insertText` 后回读 textarea 完整包含整条命令，Enter 能正常执行；
+- 逐字符输入的真实成本约 **16–37 ms/字符**（每字符两次 CDP 往返 + 10ms sleep），远高于名义 10ms；
+- 命令长度到 1200 字符时 `insertText` 仍可完整上屏，问题只出现在标识符/字符内容上（见 15.3）。
+
+### 15.3 MATLAB 不接受 `_` 开头的标识符
+
+生成的命令里若使用 `__dsh_run_dir` 这类变量名，整条命令会被 MATLAB 拒绝并报：
+
+> 错误: 文本字符无效。请检查不受支持的符号、不可见的字符或非 ASCII 字符的粘贴。
+
+实测 `clc; __x = 1; disp(__x)` 必现，`clc; dsh_x = 1; disp(dsh_x)` 正常；`insertText` 与 `typeText`
+都一样。所有生成的临时变量必须用字母开头（现统一为 `dshv_*` / `dshl_internal_*`）。
+
+### 15.4 helper 遮蔽：`which` 会先命中旧副本
+
+会话里若某目录（实测 `/MATLAB Drive/hw3/dsh_run.m`，1486 字节旧版）也有 `dsh_run.m`，`cd` 到该目录
+之后 `which('dsh_run')` 会指向旧副本。解决：固定使用 `/MATLAB Drive/dsh_run.m`，文件头带
+`% DSH_RUN_VERSION=wave3-p3` 版本标记，命令先 `addpath('/MATLAB Drive','-begin')`、`clear dsh_run`、
+校验标记后再调用；调用前 `cd('/MATLAB Drive')`、调用后恢复原目录。
+
+### 15.5 窗口预算与“小窗”下的省略标记
+
+- `.commandWindowView` 的保留字符数随面板高度变化：曾测得约 883 字符，也实测过 1528×195 px、
+  `innerText` 仅约 **462 字符** 的小窗；
+- 560 字符正文的摘要在小窗里会把**开始哨兵与省略标记顶出滚动区**，只留尾部；
+- 解决办法（Option A）：把省略信息并入**落盘提示行**——
+  `[dsh_run] 完整输出已写入 x.log（600 字符，已省略前面 41 字符）`。
+  它紧邻结束哨兵，无论窗口多小都保留；plugin 在 sanitize 前解析该行即可。
+
+### 15.6 `jsonencode` 的单条告警退化
+
+`matlab_check_code` 用 `checkcode` + `jsonencode` 回传结构化结果时，`1×1 struct` 会被编码成
+**对象**而不是数组，导致“正好一条告警”时字段丢失。修复：先把结果包成 cell/数组再 `jsonencode`。
+
+### 15.7 `exportgraphics` 产物在 MATLAB Drive 上可能读不出来
+
+`exportgraphics` 写出的 PNG（实测 93,853 / 96,927 字节）在 `dir` 里有大小，但 MATLAB 侧读取会
+**返回 EOF**：`fread` 得到 0 字节、`ferror` = -4「已到达文件末尾」、`fileread` 为 0、`imread` 报不支持 PNG。
+对同一文件 `copyfile` 出副本后再 `fread` 则完全正常（96,927 字节，可回读）。
+→ `highRes` 截图先写 `dsh_highres_stage_<tok>_<idx>.png`，`copyfile` 成最终文件，回读副本，最后删除两者。
+
+### 15.8 探测代码对 base 工作区的副作用
+
+在 MATLAB base 工作区里执行 `addpath(...)` / `fwrite(...)` / `fclose(...)` 等**带返回值**的语句会把结果落到
+`ans`（或 `i` / `p` / `r` 等），污染用户工作区。修复：所有返回值先接到 `dshv_*` 临时变量，结束时统一 `clear`；
+`matlab_workspace` 实测已做到“干净 base 连续两次查询都不新增变量”。
+
+### 15.9 工作区持久化与真机耗时参考
+
+- Online `persistWorkspace` 用 `evalin('base', ...)` 执行，变量留在 base；关闭时脚本跑在隔离函数帧里。
+- Local 后端用 `.mat` 原子快照（`load` 旧快照 → 执行 → `save` 下一份快照），变量为函数句柄/图形句柄时跳过并写 note。
+- 真机数字（供后续回归对照）：helper 安装约 6.2 s；热运行约 2.1–2.6 s；8 KB 回读约 1.9–2.2 s（≈4 KB/s）；
+  300 dpi 单图约 31 s、4 图约 188 s（1965×1575，约 91 KB/张）。
+
+### 15.10 会话空闲超时与恢复
+
+实测 MATLAB Online 会话空闲后会显示「会话超时 / 点击“继续”从您离开的地方继续」，IDE iframe 消失、
+只剩主页面上下文（status 会报 `loading`）。点击「继续」后会话恢复、构建哈希不变；恢复后的第一次回读
+可能连续失败一次，重试即正常。插件侧不需要特殊处理，但 agent 遇到 `ui-changed`/超时提示时可以先让用户点「继续」。

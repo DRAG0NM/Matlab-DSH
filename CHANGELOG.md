@@ -3,14 +3,48 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 并使用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [未发布] — 1.0.0 候选（Wave 1–4）
 
-### 改进
-- `matlab_run` 输出截断提示补上「可用 `matlab_read_file` 回读完整日志」
-- `scripts/e2e.mjs` 用法注释补齐 upload / read 目标
+### 新增
+- **本地后端（v0.4）**：`backend: 'auto' | 'online' | 'local'` 与 `LocalMatlabBackend`
+  （`matlab -batch` / `octave-cli --eval`），引擎发现覆盖 PATH 与平台常见目录（版本取新）、
+  `local-unavailable` 错误码、本地图窗导出、`matlab_workspace` 的 `.mat` 原子快照，
+  以及 `docs/LOCAL-SETUP.md` 与官方 `matlab-mcp-server` 的配置衔接说明
+- **7 个工具**：新增 `matlab_check_code`（`checkcode` 结构化诊断）与 `matlab_workspace`
+  （变量元数据，从不返回矩阵内容）；`matlab_run` / `matlab_upload_and_run` 支持
+  `persistWorkspace`
+- **在线执行提速**：`Input.insertText` 快路径（403 字符命令约 5 ms 上屏）、helper 版本门禁与
+  进程内复用（热运行约 2.1–2.6 s）、回读默认 480 B / 0.08 s（8 KB 约 2 s，≈4 KB/s）
+- **`highRes` 报告图**：`exportgraphics` 72–600 dpi（300 dpi 实测约 1965×1575、约 91 KB）
+- **非 ASCII 路径透明中转**：上传走临时 ASCII 别名再恢复原名；回读路径编码为纯 ASCII
+  的 MATLAB 表达式，中文文件名可正常上传/运行/回读
+- **`cleanupTempScripts`（默认开）**：运行结束后清理一次性 `dsh_code_*.m` /
+  `dsh_readfile_*.m`，保留 `.log`，绝不删除用户自己的 `.m`；失败路径也会清理
+- **文档**：新增英文主 `README.md` 与 `README.zh-CN.md`、`THIRD_PARTY_NOTICES.md`；
+  `docs/FINDINGS.md` 增补 Wave 0–3 真机结论，`docs/DESIGN.md` 补 7 工具与工作区/中继/高清设计
+
+### 修复
+- `typeAndVerify` 对 Dojo textarea **尾随换行**的校验（先剥离 `\r?\n` 再比对），
+  不再把所有命令误判为“未落键”
+- MATLAB **禁止 `_` 开头的标识符**：生成的临时变量统一改为 `dshv_*` / `dshl_internal_*`
+- **helper 遮蔽**：固定使用 `/MATLAB Drive/dsh_run.m` + 版本标记 `wave3-p3`，
+  避免旧副本（如 `/MATLAB Drive/hw3/dsh_run.m`）抢先被 `which` 命中
+- **小窗口省略标记**：把「已省略前面 N 字符」并入落盘提示行（紧邻结束哨兵），
+  窗口再小也不会把提示顶出滚动区
+- `matlab_check_code` 单条告警的 `jsonencode` 退化（1×1 struct 被编码为对象而非数组）
+- `highRes` 回读：`exportgraphics` 产物在 MATLAB Drive 上可能 `fread` 返回 EOF，
+  改为先写 stage 文件、`copyfile` 副本回读并删除中转原件
+- `matlab_workspace` / `matlab_check_code` 对 base 工作区的 `ans` / `i` / `p` / `r` 污染
+  （写文件与 `addpath` 的返回值全部接住并 `clear`）
+- `readRemoteFile` 的 helper 清理移入 `finally`，重试耗尽也会删除
+
+### 变更
+- `package.json` 的 `files` 增加 `README.zh-CN.md`、`THIRD_PARTY_NOTICES.md`、
+  `CHANGELOG.md`（`version` 仍为 `1.0.0-alpha.0`、`private` 未变，发版开关留待 1.0.0 决策）
 
 ### 计划中
-- `v0.4`（路线图）：本地后端（`matlab -batch` / Octave），Online 降为可选
+- `1.0.0`：视觉素材与发版开关（`version` / `private` / Pages 工作流）待主人拍板；
+  真实本地 MATLAB / GNU Octave 的实机回归（当前仅有单测与假引擎集成测试）
 
 ## [1.0.0-alpha.0] - 2026-12-03
 
