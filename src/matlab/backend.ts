@@ -28,7 +28,7 @@ export interface BackendConfig {
   timeoutSeconds: number;
   /** 运行后清理插件生成的一次性脚本；缺省视为 true。 */
   cleanupTempScripts?: boolean;
-  /** local 后端是否在调用之间恢复并保存可序列化工作区变量。 */
+  /** local 快照持久化 / Online base 工作区持久化的默认值。 */
   persistWorkspace?: boolean;
 }
 

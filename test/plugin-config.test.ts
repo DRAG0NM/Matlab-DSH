@@ -80,19 +80,23 @@ test('Config：backends 默认值与可选枚举', () => {
   assert.equal(Config({ localExecutable: '/usr/bin/octave-cli' }).localExecutable, '/usr/bin/octave-cli');
 });
 
-test('apply()：旧调用只传 cdpPort/frame/timeoutSeconds 仍注册 5 个工具且参数名不变', () => {
+test('apply()：旧调用只传 cdpPort/frame/timeoutSeconds 仍注册新工具并保持既有参数', () => {
   const tools = registerTools({});
   assert.deepEqual([...tools.keys()].sort(), [
+    'matlab_check_code',
     'matlab_read_file',
     'matlab_run',
     'matlab_screenshot',
     'matlab_session_status',
     'matlab_upload_and_run',
+    'matlab_workspace',
   ]);
-  assert.deepEqual(paramKeys(tools.get('matlab_run')!), ['code', 'timeoutSeconds']);
-  assert.deepEqual(paramKeys(tools.get('matlab_upload_and_run')!), ['cwd', 'files', 'main', 'timeoutSeconds']);
+  assert.deepEqual(paramKeys(tools.get('matlab_run')!), ['code', 'persistWorkspace', 'timeoutSeconds']);
+  assert.deepEqual(paramKeys(tools.get('matlab_upload_and_run')!), ['cwd', 'files', 'main', 'persistWorkspace', 'timeoutSeconds']);
   assert.deepEqual(paramKeys(tools.get('matlab_screenshot')!), ['figure']);
   assert.deepEqual(paramKeys(tools.get('matlab_read_file')!), ['path', 'timeoutSeconds']);
+  assert.deepEqual(paramKeys(tools.get('matlab_check_code')!), ['code', 'path', 'timeoutSeconds']);
+  assert.deepEqual(paramKeys(tools.get('matlab_workspace')!), ['timeoutSeconds']);
   assert.deepEqual(paramKeys(tools.get('matlab_session_status')!), ['deep']);
 });
 
@@ -129,6 +133,22 @@ test('matlab_run：local 后端走 runLocal，结果使用本地 logPath 提示'
   assert.ok(!text.includes('MATLAB Drive'));
 });
 
+test('matlab_run：单次 persistWorkspace 覆盖插件默认值', async () => {
+  const calls: LocalRunOptions[] = [];
+  const fakeRun = (async (options: LocalRunOptions) => {
+    calls.push(options);
+    return result();
+  }) as typeof realRunLocal;
+  const tools = registerTools({ backend: 'local', persistWorkspace: false }, {
+    resolveBackend: async (): Promise<ResolvedBackend> => ({ kind: 'local', engine: ENGINE }),
+    runLocal: fakeRun,
+  });
+  await tools.get('matlab_run')!.execute({ code: 'a = 1' }, {});
+  await tools.get('matlab_run')!.execute({ code: 'b = 2', persistWorkspace: true }, {});
+  assert.equal(calls[0].persistWorkspace, false);
+  assert.equal(calls[1].persistWorkspace, true);
+});
+
 test('matlab_upload_and_run：local 后端跳过纯 ASCII 校验', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-plugin-local-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -152,6 +172,8 @@ test('matlab_upload_and_run：local 后端跳过纯 ASCII 校验', async (t) => 
   assert.equal(calls[0].main, script);
   assert.deepEqual(calls[0].files, [data]);
   assert.equal(calls[0].persistWorkspace, true);
+  await tools.get('matlab_upload_and_run')!.execute({ main: script, files: [data], persistWorkspace: false }, {});
+  assert.equal(calls[1].persistWorkspace, false, '单次 false 覆盖插件的 true 默认值');
 });
 
 test('matlab_screenshot：local 后端读上一次运行的图窗清单', async () => {

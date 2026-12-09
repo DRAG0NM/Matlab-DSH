@@ -67,6 +67,8 @@ export interface RunOptions {
    * 永远不删用户文件）。缺省视为 true。
    */
   cleanupTempScripts?: boolean;
+  /** Keep script variables in MATLAB's base workspace for this run. */
+  persistWorkspace?: boolean;
   /** 可选取消信号。 */
   signal?: AbortSignal;
 }
@@ -195,7 +197,7 @@ export function looksLikeMissingUpload(output: string, scriptName: string): bool
 }
 
 /** 构造「从任意目录找回上传文件并执行」的自愈命令。 */
-export function buildSearchRunCommand(scriptName: string, token: string, cleanupScript = false): string {
+export function buildSearchRunCommand(scriptName: string, token: string, cleanupScript = false, persistBase = false): string {
   const escaped = scriptName.replace(/'/g, "''");
   const command = [
     'clc',
@@ -207,7 +209,7 @@ export function buildSearchRunCommand(scriptName: string, token: string, cleanup
   command.push(
     ...helperVersionGate(
       token,
-      `dsh_run(dshv_script_path, '${token}', dshv_orig_pwd, ${cleanupScript ? 'true' : 'false'})`,
+      `dsh_run(dshv_script_path, '${token}', dshv_orig_pwd, ${cleanupScript ? 'true' : 'false'}, ${persistBase ? 'true' : 'false'})`,
     ),
     'clear dshv_script_path',
   );
@@ -223,7 +225,7 @@ export function buildSearchRunCommand(scriptName: string, token: string, cleanup
 export function buildCodeRunCommand(
   scriptName: string,
   token: string,
-  options: { cwd?: string | null; cleanupScript?: boolean } = {},
+  options: { cwd?: string | null; cleanupScript?: boolean; persistBase?: boolean } = {},
 ): string {
   const escaped = scriptName.replace(/'/g, "''");
   const command = ['clc'];
@@ -234,7 +236,7 @@ export function buildCodeRunCommand(
     `if isempty(dshv_script_path), dshv_script_info = dir('${escaped}'); if ~isempty(dshv_script_info), dshv_script_path = fullfile(dshv_script_info(1).folder, dshv_script_info(1).name); else, dshv_script_path = '${escaped}'; end, end`,
     ...helperVersionGate(
       token,
-      `dsh_run(dshv_script_path, '${token}', dshv_run_dir, ${options.cleanupScript === true ? 'true' : 'false'})`,
+      `dsh_run(dshv_script_path, '${token}', dshv_run_dir, ${options.cleanupScript === true ? 'true' : 'false'}, ${options.persistBase === true ? 'true' : 'false'})`,
     ),
     'clear dshv_run_dir dshv_script_path dshv_script_info',
   );
@@ -261,7 +263,7 @@ export function looksLikeMissingHelper(output: string): boolean {
  * 脚本，找不到就打印这个标记并补一个结束哨兵，避免驱动器干等超时。
  */
 export const UPLOAD_MISS_MARKER = 'DSH-UPLOAD-MISS';
-export const RUN_HELPER_VERSION = 'wave1-p1';
+export const RUN_HELPER_VERSION = 'wave2-p2';
 export const RUN_HELPER_VERSION_MARKER = `% DSH_RUN_VERSION=${RUN_HELPER_VERSION}`;
 
 const runHelperCache = new Set<string>();
@@ -446,7 +448,7 @@ async function installRunHelper(
  * 与 Files 面板落点目录在不同分支时误报失踪。用 mtime 选最新副本，防止
  * 同名旧副本干扰；临时 cd 是为了让脚本用相对路径访问同目录的数据文件。
  */
-export function buildUploadRunCommand(scriptName: string, token: string, cwd?: string | null): string {
+export function buildUploadRunCommand(scriptName: string, token: string, cwd?: string | null, persistBase = false): string {
   const escaped = scriptName.replace(/'/g, "''");
   const endMark = `['<<<DSH',':E:','${token}','>>>']`;
   const runDir = cwd ? `'${cwd.replace(/'/g, "''")}'` : 'f(i).folder';
@@ -460,7 +462,7 @@ export function buildUploadRunCommand(scriptName: string, token: string, cwd?: s
     'else',
     '[~, i] = max([f.datenum])',
     `addpath(f(i).folder, '-begin')`,
-    ...helperVersionGate(token, `dsh_run(fullfile(f(i).folder, '${escaped}'), '${token}', ${runDir})`),
+    ...helperVersionGate(token, `dsh_run(fullfile(f(i).folder, '${escaped}'), '${token}', ${runDir}, false, ${persistBase ? 'true' : 'false'})`),
     'end',
   ];
   return command.join('; ');
@@ -706,6 +708,21 @@ export async function runRemote(
     // --raw：直接敲一段 ASCII 命令，不上传任何文件。
     // 用于复位状态（cd / 清理 / 诊断），因为上传目标依赖当前文件夹。
     if (mode === 'raw') {
+      const uploadFiles = [...new Set(options.uploadFiles ?? [])];
+      if (uploadFiles.length > 0) {
+        let uploadContextId = ctxId;
+        try {
+          await waitForUploadInput(cdp, uploadContextId, 6000, signal);
+        } catch (error) {
+          throwIfAborted(signal);
+          if (!isInvalidExecutionContextError(error)) throw error;
+          uploadContextId = await refreshContext();
+          await waitForUploadInput(cdp, uploadContextId, 6000, signal);
+        }
+        await cdp.setFileInput(UPLOAD_INPUT, uploadFiles, uploadContextId, signal);
+        await sleep(1200, signal);
+        await handleReplaceAll(cdp, ctxId, signal, refreshContext);
+      }
       const token = randomToken();
       const cmd = buildRawCommand(token, value);
       await focusWithRefresh();
@@ -795,10 +812,11 @@ export async function runRemote(
       const token = randomToken();
       const command =
         mode === 'file'
-          ? buildUploadRunCommand(scriptName, token, options.cwd)
+      ? buildUploadRunCommand(scriptName, token, options.cwd, options.persistWorkspace === true)
           : buildCodeRunCommand(scriptName, token, {
               cwd: options.cwd,
               cleanupScript: mode === 'code' && options.cleanupTempScripts !== false,
+              persistBase: options.persistWorkspace === true,
             });
       await focusWithRefresh();
       await typeAndVerify(cdp, ctxId, command, 2, signal, refreshContext);
@@ -847,7 +865,7 @@ export async function runRemote(
         await typeAndVerify(
           cdp,
           ctxId,
-          buildSearchRunCommand(scriptName, retryToken, mode === 'code' && options.cleanupTempScripts !== false),
+          buildSearchRunCommand(scriptName, retryToken, mode === 'code' && options.cleanupTempScripts !== false, options.persistWorkspace === true),
           2,
           signal,
           refreshContext,

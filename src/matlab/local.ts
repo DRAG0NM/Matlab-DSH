@@ -378,6 +378,8 @@ export interface LocalRunOptions {
   persistWorkspace?: boolean;
   /** Override the stable persistence directory for tests or isolated profiles. */
   workspaceDir?: string;
+  /** Run an internal probe without replacing the previous run's artifacts. */
+  transient?: boolean;
 }
 
 /** 运行过程的外部依赖（测试注入假引擎时使用）。 */
@@ -446,6 +448,10 @@ function defaultWorkspaceDir(engine: LocalEngine): string {
   const executable = process.platform === 'win32' ? engine.executable.toLowerCase() : engine.executable;
   const identity = createHash('sha256').update(executable).digest('hex').slice(0, 20);
   return join(homedir(), '.dsh', 'matlab-online-dsh', 'workspaces', engine.kind, identity);
+}
+
+export function workspaceSnapshotPath(engine: LocalEngine, workspaceDir?: string): string {
+  return join(resolve(workspaceDir ?? defaultWorkspaceDir(engine)), 'workspace.mat');
 }
 
 /**
@@ -1037,7 +1043,7 @@ async function runLocalInternal(
         figures,
         engine: options.engine,
       };
-    } else {
+    } else if (!options.transient) {
       await rm(workdir, { recursive: true, force: true }).catch(() => {});
     }
     return result;
@@ -1055,13 +1061,14 @@ async function runLocalInternal(
  * `upload-failed`（文件复制/重名）、`unknown`（引擎失败且没有输出）。
  */
 export async function runLocal(options: LocalRunOptions, deps: LocalRunDeps = {}): Promise<LocalRunResult> {
-  if (!options.persistWorkspace) return runLocalInternal(options, deps, true);
+  const record = options.transient !== true;
+  if (!options.persistWorkspace) return runLocalInternal(options, deps, record);
   const workspaceDir = resolve(options.workspaceDir ?? defaultWorkspaceDir(options.engine));
   const snapshotPath = join(workspaceDir, 'workspace.mat');
   const lockKey = process.platform === 'win32' ? snapshotPath.toLowerCase() : snapshotPath;
   return withWorkspaceLock(
     lockKey,
-    () => runLocalInternal({ ...options, workspaceDir }, deps, true),
+    () => runLocalInternal({ ...options, workspaceDir }, deps, record),
     options.signal,
   );
 }

@@ -179,7 +179,7 @@ test('buildSearchRunCommand：检索脚本所在文件夹后按名调用 helper'
   assert.ok(command.includes("addpath(f(1).folder, '-begin')"));
   assert.ok(command.includes("fullfile(f(1).folder, 'dsh_code_abc.m')"));
   assert.ok(
-    command.includes("dsh_run(dshv_script_path, 'tok123', dshv_orig_pwd, false)"),
+    command.includes("dsh_run(dshv_script_path, 'tok123', dshv_orig_pwd, false, false)"),
     '默认不清理（只有 code 模式显式开启）',
   );
   assert.ok(command.includes('clear dshv_orig_pwd'), '运行后清理 helper 暂存的原目录');
@@ -187,7 +187,7 @@ test('buildSearchRunCommand：检索脚本所在文件夹后按名调用 helper'
 
 test('buildSearchRunCommand：code 模式开启清理时把 true 传给 dsh_run', () => {
   const command = buildSearchRunCommand('dsh_code_abc.m', 'tok123', true);
-  assert.ok(command.includes("dsh_run(dshv_script_path, 'tok123', dshv_orig_pwd, true)"));
+  assert.ok(command.includes("dsh_run(dshv_script_path, 'tok123', dshv_orig_pwd, true, false)"));
 });
 
 test('run helper：pwd 旧副本遮蔽时仍按根路径校验、从根目录执行并恢复原目录', () => {
@@ -196,9 +196,9 @@ test('run helper：pwd 旧副本遮蔽时仍按根路径校验、从根目录执
   assert.ok(command.includes("dshv_run_path = '/MATLAB Drive/dsh_run.m'"));
   assert.ok(command.includes("exist(dshv_run_path, 'file') == 2"));
   assert.ok(command.includes('fileread(dshv_run_path)'));
-  assert.ok(command.includes('DSH_RUN_VERSION=wave1-p1'));
+  assert.ok(command.includes('DSH_RUN_VERSION=wave2-p2'));
   assert.ok(command.includes("cd('/MATLAB Drive')"));
-  assert.ok(command.includes(`dsh_run(dshv_script_path, '${TOKEN}', dshv_run_dir, true)`));
+  assert.ok(command.includes(`dsh_run(dshv_script_path, '${TOKEN}', dshv_run_dir, true, false)`));
   assert.ok(command.includes('cd(dshv_orig_pwd)'));
   assert.ok(command.includes('catch dshv_run_error; cd(dshv_orig_pwd); rethrow(dshv_run_error)'));
   assert.ok(!command.includes("which('dsh_run')"));
@@ -210,7 +210,7 @@ test('run helper：pwd 旧副本遮蔽时仍按根路径校验、从根目录执
   assert.ok(install.includes("dshv_r = dir('/MATLAB Drive/**/dsh_run.m')"));
   assert.ok(install.indexOf("dir('/MATLAB Drive/dsh_run.m')") < install.indexOf("dshv_r = dir('/MATLAB Drive/**/dsh_run.m')"));
   assert.ok(install.indexOf('if isempty(dshv_h)') < install.indexOf("dshv_r = dir('/MATLAB Drive/**/dsh_run.m')"));
-  assert.equal(install.match(/DSH_RUN_VERSION=wave1-p1/g)?.length, 3, '直达路径、递归兜底和安装后都必须校验 helper 版本');
+  assert.equal(install.match(/DSH_RUN_VERSION=wave2-p2/g)?.length, 3, '直达路径、递归兜底和安装后都必须校验 helper 版本');
   assert.ok(install.includes("copyfile(dshv_source, dshv_root, 'f')"));
   assert.ok(install.includes("exist(dshv_root, 'file') == 2"));
   assert.ok(install.includes('fileread(dshv_root)'));
@@ -231,18 +231,28 @@ test('生成的 Online MATLAB 命令不包含以下划线开头的标识符', ()
 
 test('buildCodeRunCommand：code 模式默认清理，file/run 由调用方传 false', () => {
   const cleanup = buildCodeRunCommand('dsh_code_abc.m', 'tok123', { cleanupScript: true });
-  assert.ok(cleanup.includes("dsh_run(dshv_script_path, 'tok123', dshv_run_dir, true)"));
+  assert.ok(cleanup.includes("dsh_run(dshv_script_path, 'tok123', dshv_run_dir, true, false)"));
   assert.ok(!cleanup.startsWith('clc; cd('), '没有 cwd 时保留用户当前工作目录');
 
   const keep = buildCodeRunCommand('demo.m', 'tok9', { cleanupScript: false });
-  assert.ok(keep.includes("dsh_run(dshv_script_path, 'tok9', dshv_run_dir, false)"));
+  assert.ok(keep.includes("dsh_run(dshv_script_path, 'tok9', dshv_run_dir, false, false)"));
 
   const withCwd = buildCodeRunCommand('dsh_code_abc.m', 'tok123', {
     cwd: "/MATLAB Drive/it's",
     cleanupScript: true,
   });
   assert.ok(withCwd.startsWith("clc; cd(\"/MATLAB Drive/it's\"); "));
-  assert.ok(withCwd.includes("dsh_run(dshv_script_path, 'tok123', dshv_run_dir, true)"));
+  assert.ok(withCwd.includes("dsh_run(dshv_script_path, 'tok123', dshv_run_dir, true, false)"));
+});
+
+test('buildCodeRunCommand：persistBase 显式传到 dsh_run 第五参数', () => {
+  const command = buildCodeRunCommand('dsh_code_abc.m', 'tok123', {
+    cleanupScript: true,
+    persistBase: true,
+  });
+  assert.ok(command.includes("dsh_run(dshv_script_path, 'tok123', dshv_run_dir, true, true)"));
+  assert.ok(buildSearchRunCommand('script.m', 'tok123', false, true).includes("dsh_run(dshv_script_path, 'tok123', dshv_orig_pwd, false, true)"));
+  assert.ok(buildUploadRunCommand('script.m', 'tok123', null, true).includes("dsh_run(fullfile(f(i).folder, 'script.m'), 'tok123', f(i).folder, false, true)"));
 });
 
 test('looksLikeMissingHelper：识别 helper 未上传成功的报错', () => {
@@ -325,11 +335,11 @@ test('buildUploadRunCommand：检索最新副本 → 临时 cd 到脚本目录�
   assert.ok(command.includes('isempty(f)'), '找不到时要走 miss 分支');
   assert.ok(command.includes(`fprintf('${UPLOAD_MISS_MARKER}`), '打印可识别的 miss 标记');
   assert.ok(command.includes("max([f.datenum])"), '按最新 mtime 选副本');
-  assert.ok(command.includes("dsh_run(fullfile(f(i).folder, 'demo.m'), 'tok9', f(i).folder)"), '默认以脚本目录为运行目录');
+  assert.ok(command.includes("dsh_run(fullfile(f(i).folder, 'demo.m'), 'tok9', f(i).folder, false, false)"), '默认以脚本目录为运行目录');
   assert.ok(!command.includes('<<<DSH:E:tok9>>>'), '结束哨兵必须由碎片拼接，回显里不出现完整哨兵');
 });
 
 test('buildUploadRunCommand：cwd 覆盖运行目录并转义单引号', () => {
   const command = buildUploadRunCommand('demo.m', 'tok9', "/MATLAB Drive/it's");
-  assert.ok(command.includes(`dsh_run(fullfile(f(i).folder, 'demo.m'), 'tok9', '/MATLAB Drive/it''s')`));
+  assert.ok(command.includes(`dsh_run(fullfile(f(i).folder, 'demo.m'), 'tok9', '/MATLAB Drive/it''s', false, false)`));
 });

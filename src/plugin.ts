@@ -12,8 +12,10 @@
  * 刻意不在这里做浏览器生命周期管理：会话必须由用户自己打开并登录，
  * 插件只连接本机已经在跑的调试端口，不接触任何凭据。
  */
-import { readFile, stat } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { access, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
@@ -22,7 +24,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 
-import { isPlainAscii } from './utils.js'
+import { isPlainAscii, randomToken } from './utils.js'
 import { MatlabError, formatError, timeoutError } from './matlab/errors.js'
 import { looksLikeMissingHelper, parseOmittedChars, runRemote, type RunOutcome } from './matlab/run.js'
 import { captureFigures, type CaptureResult, type CapturedFigure } from './matlab/screenshot.js'
@@ -30,10 +32,28 @@ import { formatStatus, probeSession, type SessionState, type SessionStatus } fro
 import { readRemoteFile, type ReadRemoteResult } from './matlab/transfer.js'
 import { resolveBackend, type BackendConfig, type ResolvedBackend } from './matlab/backend.js'
 import {
+  buildMatlabCheckScript,
+  buildMatlabCheckFileScript,
+  buildOctaveCheckScript,
+  buildOnlineCheckCommand,
+  buildOnlineUploadedCheckCommand,
+  buildOnlineWorkspaceCommand,
+  buildWorkspaceScript,
+  CHECK_FILE_MARKER,
+  WORKSPACE_FILE_MARKER,
+  parsePayloadFileName,
+  workspacePayloadPath,
+  parseCodeCheckResult,
+  parseWorkspaceResult,
+  type CodeCheckResult,
+  type WorkspaceResult,
+} from './matlab/check.js'
+import {
   captureLocalFigures,
   probeLocalSession,
   readLocalFile,
   runLocal,
+  workspaceSnapshotPath,
   type LocalEngineOption,
   type LocalRunResult,
 } from './matlab/local.js'
@@ -59,7 +79,7 @@ export const Config = Schema.object({
     .description('运行结束后清理插件生成的一次性脚本（dsh_code_*.m / dsh_readfile_*.m）；不删 .log，也绝不碰用户自己的 .m'),
   persistWorkspace: Schema.boolean()
     .default(false)
-    .description('local 后端在多次调用之间保存可序列化的 MATLAB / Octave 工作区变量'),
+    .description('local 后端保存 MATLAB / Octave 快照，或 online 后端保留 base 工作区变量'),
   cdpPort: Schema.number().default(9222).description('本机 Edge 的 Chrome DevTools Protocol 调试端口'),
   frame: Schema.string().default('matlab-1b').description('MATLAB Online IDE iframe 的 origin 子串，用于定位执行上下文'),
   timeoutSeconds: Schema.number().default(180).description('单次执行的默认超时时间（秒）'),
@@ -84,11 +104,93 @@ export interface PluginDeps {
   captureLocalFigures?: typeof captureLocalFigures
   readLocalFile?: typeof readLocalFile
   probeLocalSession?: typeof probeLocalSession
+  runRemote?: typeof runRemote
+  workspaceSnapshotPath?: typeof workspaceSnapshotPath
+  readRemoteFile?: typeof readRemoteFile
 }
 
 const textOutput = {
   schema: { type: 'string' as const },
   render: (_args: unknown, value: string) => [{ type: 'text' as const, text: value }],
+}
+
+const checkCodeOutput = {
+  schema: {
+    type: 'object' as const,
+    additionalProperties: false,
+    properties: {
+      issues: {
+        type: 'array' as const,
+        required: true as const,
+        items: {
+          type: 'object' as const,
+          additionalProperties: false,
+          properties: {
+            line: { type: 'number' as const, required: true as const },
+            column: { type: 'number' as const },
+            id: { type: 'string' as const },
+            severity: { type: 'string' as const, required: true as const },
+            message: { type: 'string' as const, required: true as const },
+          },
+        },
+      },
+      count: { type: 'number' as const, required: true as const },
+      summary: { type: 'string' as const, required: true as const },
+      backend: { type: 'string' as const, required: true as const },
+      notes: { type: 'array' as const, required: true as const, items: { type: 'string' as const } },
+    },
+  },
+  render: (_args: unknown, value: CodeCheckResult) => {
+    const lines = [value.count === 0 ? '没有静态诊断告警。' : `发现 ${value.count} 条静态诊断（${value.backend}）：`];
+    for (const issue of value.issues) {
+      const location = issue.column === undefined ? `第 ${issue.line} 行` : `第 ${issue.line} 行，第 ${issue.column} 列`;
+      lines.push(`${issue.severity} ${location}${issue.id ? ` [${issue.id}]` : ''} ${issue.message}`);
+    }
+    lines.push(...value.notes.map((note) => `注意：${note}`));
+    return [{ type: 'text' as const, text: lines.join('\n') }];
+  },
+}
+
+const workspaceOutput = {
+  schema: {
+    type: 'object' as const,
+    additionalProperties: false,
+    properties: {
+      count: { type: 'number' as const, required: true as const },
+      totalBytes: { type: 'number' as const, required: true as const },
+      variables: {
+        type: 'array' as const,
+        required: true as const,
+        items: {
+          type: 'object' as const,
+          additionalProperties: false,
+          properties: {
+            name: { type: 'string' as const, required: true as const },
+            size: { type: 'array' as const, required: true as const, items: { type: 'number' as const } },
+            class: { type: 'string' as const, required: true as const },
+            bytes: { type: 'number' as const, required: true as const },
+            global: { type: 'boolean' as const },
+            sparse: { type: 'boolean' as const },
+            complex: { type: 'boolean' as const },
+          },
+        },
+      },
+      backend: { type: 'string' as const, required: true as const },
+      notes: { type: 'array' as const, required: true as const, items: { type: 'string' as const } },
+    },
+  },
+  render: (_args: unknown, value: WorkspaceResult) => {
+    const lines = [`工作区变量 ${value.count} 个，占用 ${value.totalBytes} 字节（${value.backend}）：`];
+    if (value.variables.length) {
+      lines.push('名称 | 大小 | 类型 | 字节 | 属性');
+      for (const variable of value.variables) {
+        const flags = [variable.global && 'global', variable.sparse && 'sparse', variable.complex && 'complex'].filter(Boolean).join(', ');
+        lines.push(`${variable.name} | ${variable.size.join('x')} | ${variable.class} | ${variable.bytes} | ${flags}`);
+      }
+    }
+    lines.push(...value.notes.map((note) => `注意：${note}`));
+    return [{ type: 'text' as const, text: lines.join('\n') }];
+  },
 }
 
 /** 已保存到附件服务的一张图（进入工具返回值的部分）。 */
@@ -262,6 +364,9 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
   const connection = { port: cfg.cdpPort, frame: cfg.frame };
   const resolveBackendForCall = (): Promise<ResolvedBackend> => (deps.resolveBackend ?? resolveBackend)(cfg);
   const runLocalTool = deps.runLocal ?? runLocal;
+  const runRemoteTool = deps.runRemote ?? runRemote;
+  const readRemoteTool = deps.readRemoteFile ?? readRemoteFile;
+  const getWorkspaceSnapshotPath = deps.workspaceSnapshotPath ?? workspaceSnapshotPath;
   const captureLocalTool = deps.captureLocalFigures ?? captureLocalFigures;
   const readLocalTool = deps.readLocalFile ?? readLocalFile;
   const probeLocalTool = deps.probeLocalSession ?? probeLocalSession;
@@ -286,6 +391,10 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
           type: 'number' as const,
           description: 'Overrides the configured timeout for this call. Increase it for scripts that draw many figures.',
         },
+        persistWorkspace: {
+          type: 'boolean' as const,
+          description: 'Keep variables in the workspace for later calls. Defaults to the plugin persistWorkspace setting.',
+        },
       },
       output: textOutput,
       async execute(args, exec?: ToolRunContext) {
@@ -302,12 +411,12 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
               timeoutMs,
               signal: exec?.signal,
               engine: resolved.engine,
-              persistWorkspace: cfg.persistWorkspace,
+              persistWorkspace: args.persistWorkspace ?? cfg.persistWorkspace,
             });
             outcome = localRunOutcome(result);
             notes = result.notes;
           } else {
-            outcome = await runRemote(
+            outcome = await runRemoteTool(
               {
                 mode: 'code',
                 value: args.code,
@@ -315,6 +424,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
                 cwd: null,
                 quiet: true,
                 cleanupTempScripts: cfg.cleanupTempScripts,
+                persistWorkspace: args.persistWorkspace ?? cfg.persistWorkspace,
                 signal: exec?.signal,
               },
               connection,
@@ -355,6 +465,10 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
         timeoutSeconds: {
           type: 'number' as const,
           description: 'Overrides the configured timeout for this call.',
+        },
+        persistWorkspace: {
+          type: 'boolean' as const,
+          description: 'Keep variables in the workspace for later calls. Defaults to the plugin persistWorkspace setting.',
         },
       },
       output: textOutput,
@@ -419,12 +533,12 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
               timeoutMs,
               signal: exec?.signal,
               engine: resolved.engine,
-              persistWorkspace: cfg.persistWorkspace,
+              persistWorkspace: args.persistWorkspace ?? cfg.persistWorkspace,
             });
             outcome = localRunOutcome(result);
             notes = result.notes;
           } else {
-            outcome = await runRemote(
+            outcome = await runRemoteTool(
               {
                 mode: 'file',
                 value: mainPath,
@@ -434,6 +548,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
                 quiet: true,
                 // file 模式永远不清理：这里传入的 .m 可能是用户自己的文件。
                 cleanupTempScripts: false,
+                persistWorkspace: args.persistWorkspace ?? cfg.persistWorkspace,
                 signal: exec?.signal,
               },
               connection,
@@ -443,6 +558,210 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
           throw new Error(formatError(error));
         }
         return withRunNotes(formatRunOutcome(outcome, timeoutMs), notes);
+      },
+    }),
+  )
+
+  ctx.tools.register(
+    defineTool({
+      name: 'matlab_check_code',
+      description:
+        'Statically inspect MATLAB code or an .m file without executing its statements. MATLAB uses checkcode. GNU Octave uses a parser-only syntax check when available and does not provide MATLAB performance lint.',
+      parameters: {
+        code: {
+          type: 'string' as const,
+          description: 'MATLAB source text to check. Pass exactly one of code or path.',
+        },
+        path: {
+          type: 'string' as const,
+          description: 'Path to an existing .m file. Local accepts local paths. Online accepts an ASCII MATLAB Drive path.',
+        },
+        timeoutSeconds: {
+          type: 'number' as const,
+          description: 'Overrides the configured timeout for this check.',
+        },
+      },
+      output: checkCodeOutput,
+      async execute(args, exec?: ToolRunContext) {
+        const sourceCode = typeof args.code === 'string' ? args.code : undefined;
+        const inputPath = typeof args.path === 'string' ? args.path : undefined;
+        const hasCode = sourceCode !== undefined;
+        const hasPath = inputPath !== undefined;
+        if (hasCode === hasPath) {
+          throw new Error(formatError(new MatlabError('input-failed', 'code 与 path 必须且只能传一个。', '传入 source code 或一个 .m 文件路径。')));
+        }
+        if (sourceCode !== undefined && sourceCode.length === 0) {
+          throw new Error(formatError(new MatlabError('input-failed', 'code 不能为空。', '传入要检查的 MATLAB 源代码。')));
+        }
+        const timeoutMs = Math.max(5, args.timeoutSeconds ?? cfg.timeoutSeconds) * 1000;
+        let tempPath: string | null = null;
+        try {
+          if (hasCode) {
+            tempPath = join(tmpdir(), `dsh_check_${randomToken()}.m`);
+            await writeFile(tempPath, sourceCode as string, 'utf8');
+          }
+          const resolved = await resolveBackendForCall();
+          const targetPath = tempPath ?? inputPath;
+          if (!targetPath) throw new MatlabError('input-failed', '缺少待检查的文件路径。', '传入 code 或 path。');
+          if (!targetPath.toLowerCase().endsWith('.m')) {
+            throw new MatlabError('input-failed', '静态检查目标必须是 .m 文件。', '传入 MATLAB .m 源文件。');
+          }
+
+          let checked: CodeCheckResult;
+          if (resolved.kind === 'local') {
+            if (!tempPath) {
+              try {
+                await access(targetPath, fsConstants.R_OK);
+                if (!(await stat(targetPath)).isFile()) throw new Error('path is not a file');
+              } catch {
+                throw new MatlabError('input-failed', `本地检查文件不存在或不可读：${targetPath}`, '确认路径指向可读的 .m 文件。');
+              }
+            }
+            const resultPath = join(tmpdir(), `dsh_check_result_${randomToken()}.json`);
+            const source = resolved.engine.kind === 'octave'
+              ? buildOctaveCheckScript(targetPath, resultPath)
+              : buildMatlabCheckFileScript(targetPath, resultPath);
+            let workDir: string | null = null;
+            try {
+              const result = await runLocalTool({
+                mode: 'code',
+                code: source,
+                timeoutMs,
+                engine: resolved.engine,
+                signal: exec?.signal,
+                transient: true,
+              });
+              workDir = result.workDir;
+              checked = parseCodeCheckResult(await readFile(resultPath, 'utf8'));
+              checked.notes.push(...result.notes);
+            } finally {
+              if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => {});
+              await rm(resultPath, { force: true }).catch(() => {});
+            }
+          } else {
+            if (!tempPath && !isPlainAscii(targetPath)) {
+              throw new MatlabError('input-failed', `Online 路径必须为纯 ASCII：${targetPath}`, '使用纯 ASCII 的 MATLAB Drive 路径。');
+            }
+            const token = randomToken();
+            const command = tempPath
+              ? buildOnlineUploadedCheckCommand(basename(tempPath), token)
+              : buildOnlineCheckCommand(targetPath, token);
+            const outcome = await runRemoteTool({
+              mode: 'raw',
+              value: command,
+              uploadFiles: tempPath ? [tempPath] : [],
+              timeoutMs,
+              cwd: null,
+              quiet: true,
+              signal: exec?.signal,
+            }, connection);
+            if (outcome.kind === 'raw-timeout') throw timeoutError(timeoutMs, outcome.output);
+            if (outcome.kind !== 'raw-ok') throw new MatlabError('input-failed', 'Online 没有返回静态诊断结果。', '重新执行代码检查。');
+            const resultPath = parsePayloadFileName(outcome.output, CHECK_FILE_MARKER);
+            let savedPath: string | null = null;
+            try {
+              const readback = await readRemoteTool({ remotePath: resultPath, connection, timeoutMs, maxBytes: 2 * 1024 * 1024, signal: exec?.signal });
+              savedPath = readback.savedPath;
+              checked = parseCodeCheckResult(readback.data.toString('utf8'));
+            } finally {
+              if (savedPath) await rm(savedPath, { force: true }).catch(() => {});
+              await runRemoteTool({
+                mode: 'raw', value: `delete('${resultPath}')`, timeoutMs, cwd: null, quiet: true,
+              }, connection).catch(() => {});
+            }
+          }
+          return checked;
+        } catch (error) {
+          throw new Error(formatError(error));
+        } finally {
+          if (tempPath) await rm(tempPath, { force: true }).catch(() => {});
+        }
+      },
+    }),
+  )
+
+  ctx.tools.register(
+    defineTool({
+      name: 'matlab_workspace',
+      description: 'List workspace variable metadata without returning matrix contents. Online inspects MATLAB base. Local reports the saved MAT workspace when persistWorkspace is enabled.',
+      parameters: {
+        timeoutSeconds: {
+          type: 'number' as const,
+          description: 'Overrides the configured timeout for this query.',
+        },
+      },
+      output: workspaceOutput,
+      async execute(args, exec?: ToolRunContext) {
+        const timeoutMs = Math.max(5, args.timeoutSeconds ?? cfg.timeoutSeconds) * 1000;
+        try {
+          const resolved = await resolveBackendForCall();
+          if (resolved.kind === 'local') {
+            if (!cfg.persistWorkspace) {
+              return {
+                count: 0,
+                totalBytes: 0,
+                variables: [],
+                backend: 'local',
+                notes: ['本地后端默认无状态隔离；配置 persistWorkspace: true 可开启跨调用工作区持久化。'],
+              } satisfies WorkspaceResult;
+            }
+            const snapshotPath = getWorkspaceSnapshotPath(resolved.engine);
+            try {
+              if (!(await stat(snapshotPath)).isFile()) throw new Error('snapshot path is not a file');
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                return { count: 0, totalBytes: 0, variables: [], backend: 'local', notes: [] } satisfies WorkspaceResult;
+              }
+              throw error;
+            }
+            const result = await runLocalTool({
+              mode: 'code',
+              code: buildWorkspaceScript(snapshotPath),
+              timeoutMs,
+              engine: resolved.engine,
+              signal: exec?.signal,
+              transient: true,
+            });
+            try {
+              let payloadText: string;
+              try {
+                payloadText = await readFile(join(result.workDir, workspacePayloadPath()), 'utf8');
+              } catch {
+                throw new MatlabError('input-failed', '本地引擎没有生成工作区清单文件。', '检查引擎输出并重试。');
+              }
+              const workspace = parseWorkspaceResult(payloadText);
+              workspace.notes.push(...result.notes);
+              return workspace;
+            } finally {
+              await rm(result.workDir, { recursive: true, force: true }).catch(() => {});
+            }
+          }
+          const token = randomToken();
+          const outcome = await runRemoteTool({
+            mode: 'raw',
+            value: buildOnlineWorkspaceCommand(token),
+            timeoutMs,
+            cwd: null,
+            quiet: true,
+            signal: exec?.signal,
+          }, connection);
+          if (outcome.kind === 'raw-timeout') throw timeoutError(timeoutMs, outcome.output);
+          if (outcome.kind !== 'raw-ok') throw new MatlabError('input-failed', 'Online 没有返回工作区清单。', '重新查询工作区。');
+          const resultPath = parsePayloadFileName(outcome.output, WORKSPACE_FILE_MARKER);
+          let savedPath: string | null = null;
+          try {
+            const readback = await readRemoteTool({ remotePath: resultPath, connection, timeoutMs, maxBytes: 2 * 1024 * 1024, signal: exec?.signal });
+            savedPath = readback.savedPath;
+            return parseWorkspaceResult(readback.data.toString('utf8'));
+          } finally {
+            if (savedPath) await rm(savedPath, { force: true }).catch(() => {});
+            await runRemoteTool({
+              mode: 'raw', value: `delete('${resultPath}')`, timeoutMs, cwd: null, quiet: true,
+            }, connection).catch(() => {});
+          }
+        } catch (error) {
+          throw new Error(formatError(error));
+        }
       },
     }),
   )

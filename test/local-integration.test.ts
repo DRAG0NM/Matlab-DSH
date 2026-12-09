@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { MatlabError } from '../src/matlab/errors.js';
+import { buildMatlabCheckFileScript, buildWorkspaceScript } from '../src/matlab/check.js';
 import {
   captureLocalFigures,
   getLastLocalRun,
@@ -124,6 +125,38 @@ test('runLocal code 模式：中文 UTF-8 日志、fullChars、图窗宽高', as
     ],
   );
   assert.ok(result.figures.every((figure) => figure.bytes > 0));
+});
+
+test('fake-engine：本地静态诊断 driver 写出结构化 checkcode 结果且不执行目标脚本', async (t) => {
+  const dir = await tempDir(t);
+  const resultPath = join(dir, 'dsh_check_result_test.json');
+  const payload = '{"ok":true,"issues":[],"count":0,"summary":"没有静态诊断告警。","backend":"local","notes":[]}';
+  const result = await runLocal(
+    codeRun({ code: buildMatlabCheckFileScript(join(dir, 'target.m'), resultPath), transient: true }),
+    deps({ DSH_FAKE_CHECK_PAYLOAD: payload }),
+  );
+  assert.equal(await readFile(resultPath, 'utf8'), payload);
+  const driverName = (await readdir(result.workDir)).find((name) => /^dsh_local_driver_.*\.m$/.test(name));
+  assert.ok(driverName);
+  const driver = await readFile(join(result.workDir, 'main.m'), 'utf8');
+  assert.ok(driver.includes('checkcode(dshv_target'));
+  assert.ok(!driver.includes('run(dshv_target'));
+  await rm(result.workDir, { recursive: true, force: true });
+});
+
+test('fake-engine：持久化工作区清单仅写 JSON 元数据文件', async (t) => {
+  const dir = await tempDir(t);
+  const payload = '{"count":1,"totalBytes":8,"variables":[{"name":"x","size":[1,1],"class":"double","bytes":8}],"backend":"local","notes":[]}';
+  const result = await runLocal(
+    codeRun({ code: buildWorkspaceScript(join(dir, 'workspace.mat')), transient: true }),
+    deps({ DSH_FAKE_WORKSPACE_PAYLOAD: payload }),
+  );
+  assert.equal(await readFile(join(result.workDir, 'dsh_workspace_result.json'), 'utf8'), payload);
+  const driverName = (await readdir(result.workDir)).find((name) => /^dsh_local_driver_.*\.m$/.test(name));
+  assert.ok(driverName);
+  const driver = await readFile(join(result.workDir, 'main.m'), 'utf8');
+  assert.ok(driver.includes("whos('-file'"));
+  await rm(result.workDir, { recursive: true, force: true });
 });
 
 test('runLocal file 模式：main+files 复制进工作目录，脚本能读到相对路径数据', async (t) => {

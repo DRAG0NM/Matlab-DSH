@@ -67,7 +67,10 @@ export {
 export type { ServerProbe, SessionEngineInfo, SessionState, SessionStatus } from './matlab/status.js';
 
 export {
+  RUN_HELPER_VERSION,
   UPLOAD_MISS_MARKER,
+  buildCodeRunCommand,
+  buildInstallRunHelperCommand,
   buildRawCommand,
   buildSearchRunCommand,
   buildUploadRunCommand,
@@ -95,6 +98,33 @@ export type {
   SentinelWaitTimeout,
 } from './matlab/run.js';
 
+export {
+  CHECK_RESULT_BEGIN,
+  CHECK_RESULT_END,
+  CHECK_FILE_MARKER,
+  WORKSPACE_RESULT_BEGIN,
+  WORKSPACE_RESULT_END,
+  WORKSPACE_FILE_MARKER,
+  buildMatlabCheckScript,
+  buildOctaveCheckScript,
+  buildOnlineCheckCommand,
+  buildOnlineUploadedCheckCommand,
+  buildOnlineWorkspaceCommand,
+  buildWorkspaceScript,
+  matlabString,
+  parseCodeCheckResult,
+  parsePayloadFileName,
+  parseWorkspaceResult,
+  workspacePayloadPath,
+} from './matlab/check.js';
+export type {
+  CodeCheckResult,
+  CodeIssue,
+  DiagnosticSeverity,
+  WorkspaceResult,
+  WorkspaceVariable,
+} from './matlab/check.js';
+
 export { downloadRemoteFile } from './matlab/download.js';
 export type { DownloadOptions, DownloadResult } from './matlab/download.js';
 
@@ -115,6 +145,7 @@ export {
   readLocalFile,
   runLocal,
   truncateLocalOutput,
+  workspaceSnapshotPath,
 } from './matlab/local.js';
 export type {
   CaptureLocalOptions,

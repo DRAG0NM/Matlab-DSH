@@ -5,6 +5,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { apply, Config, formatRunOutcome, inject, name, sanitizeOutput } from '../src/plugin.js';
+import type { PluginDeps } from '../src/plugin.js';
+import { CHECK_FILE_MARKER, WORKSPACE_FILE_MARKER } from '../src/matlab/check.js';
+import type { RunOptions } from '../src/matlab/run.js';
+import type { LocalRunOptions } from '../src/matlab/local.js';
 
 interface Registered {
   name: string;
@@ -22,7 +26,7 @@ function paramKeys(tool: Registered): string[] {
 }
 
 /** 用假 ctx 调 apply()，收集注册的工具定义（与 scripts/e2e.mjs 同一套路，不启动 DSH）。 */
-function registerTools(): Map<string, Registered> {
+function registerTools(config: Record<string, unknown> = {}, deps: PluginDeps = {}): Map<string, Registered> {
   const tools = new Map<string, Registered>();
   const fakeCtx = {
     tools: {
@@ -35,7 +39,7 @@ function registerTools(): Map<string, Registered> {
       return undefined;
     },
   };
-  apply(fakeCtx as never, { cdpPort: 9222, frame: 'matlab-1b', timeoutSeconds: 120 });
+  apply(fakeCtx as never, { cdpPort: 9222, frame: 'matlab-1b', timeoutSeconds: 120, ...config } as never, deps);
   return tools;
 }
 
@@ -59,22 +63,119 @@ test('Config：默认值与文档一致', () => {
   assert.equal(Config({ backend: 'local' }).backend, 'local');
 });
 
-test('apply()：注册五个工具，名称稳定', () => {
+test('apply()：注册七个工具，名称稳定', () => {
   const tools = registerTools();
   assert.deepEqual([...tools.keys()].sort(), [
+    'matlab_check_code',
     'matlab_read_file',
     'matlab_run',
     'matlab_screenshot',
     'matlab_session_status',
     'matlab_upload_and_run',
+    'matlab_workspace',
   ]);
 });
 
 test('matlab_run：参数与文本渲染', () => {
   const tool = registerTools().get('matlab_run');
   assert.ok(tool);
-  assert.deepEqual(paramKeys(tool), ['code', 'timeoutSeconds']);
+  assert.deepEqual(paramKeys(tool), ['code', 'persistWorkspace', 'timeoutSeconds']);
   assert.deepEqual(tool.output.render({ code: 'disp(1)' }, '2'), [{ type: 'text', text: '2' }]);
+});
+
+test('matlab_check_code：要求 code/path 恰好一个，并渲染静态诊断', async () => {
+  const tools = registerTools();
+  const tool = tools.get('matlab_check_code')!;
+  await assert.rejects(() => tool.execute({}, {}), /code 与 path 必须且只能传一个/);
+  await assert.rejects(() => tool.execute({ code: 'x', path: 'x.m' }, {}), /code 与 path 必须且只能传一个/);
+  const blocks = tool.output.render({}, {
+    count: 1,
+    issues: [{ line: 4, column: 2, id: 'INUSD', severity: 'warning', message: '变量未使用' }],
+    summary: '1 条静态诊断',
+    backend: 'local',
+    notes: [],
+  });
+  assert.match(blocks[0].text!, /第 4 行，第 2 列 \[INUSD\] 变量未使用/);
+});
+
+test('matlab_workspace：只渲染元数据行', () => {
+  const tool = registerTools().get('matlab_workspace')!;
+  const blocks = tool.output.render({}, {
+    count: 1,
+    totalBytes: 64,
+    backend: 'online',
+    variables: [{ name: 'x', size: [4, 2], class: 'double', bytes: 64 }],
+    notes: [],
+  });
+  assert.match(blocks[0].text!, /x \| 4x2 \| double \| 64/);
+  assert.ok(!blocks[0].text!.includes('1 2 3'));
+});
+
+test('matlab_check_code：Online code 上传临时脚本后只调用 checkcode 并清理本地临时文件', async () => {
+  let uploadedPath = '';
+  let receivedScript = '';
+  const payload = `{"ok":true,"issues":[],"count":0,"summary":"没有静态诊断告警。","backend":"online","notes":[]}`;
+  const fakeRemote = (async (options: RunOptions) => {
+    assert.equal(options.mode, 'raw');
+    if (options.uploadFiles?.length) uploadedPath = options.uploadFiles[0];
+    if (options.uploadFiles?.length) receivedScript = options.value!;
+    return { kind: 'raw-ok' as const, output: `<<<DSH:CHECK:BEGIN>>>${CHECK_FILE_MARKER}dsh_check_result_ab123.json<<<DSH:CHECK:END>>>` };
+  }) as NonNullable<PluginDeps['runRemote']>;
+  const tools = registerTools({ backend: 'online' }, {
+    resolveBackend: async () => ({ kind: 'online' }),
+    runRemote: fakeRemote,
+    readRemoteFile: (async () => ({ data: Buffer.from(payload), savedPath: '', remotePath: '', attempts: 1 })) as NonNullable<PluginDeps['readRemoteFile']>,
+  });
+  const value = await tools.get('matlab_check_code')!.execute({ code: 'disp(1)' }, {}) as { count: number; issues: unknown[] };
+  assert.equal(value.count, 0);
+  assert.deepEqual(value.issues, []);
+    assert.ok(receivedScript.includes('checkcode(dshv_target'));
+  assert.ok(!receivedScript.includes('run(dshv_target'));
+  await assert.rejects(() => import('node:fs/promises').then(({ access }) => access(uploadedPath)));
+});
+
+test('matlab_workspace：local 默认无状态，持久化开启时解析 MAT 清单', async () => {
+  const defaultTool = registerTools({ backend: 'local' }, {
+    resolveBackend: async () => ({ kind: 'local', engine: { kind: 'matlab', executable: 'matlab', source: 'explicit' } }),
+  }).get('matlab_workspace')!;
+  const empty = await defaultTool.execute({}, {}) as { count: number; notes: string[] };
+  assert.equal(empty.count, 0);
+  assert.match(empty.notes[0], /persistWorkspace: true/);
+
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-workspace-tool-'));
+  const snapshot = join(dir, 'workspace.mat');
+  const runDir = join(dir, 'run');
+  await import('node:fs/promises').then(({ mkdir }) => mkdir(runDir, { recursive: true }));
+  await writeFile(snapshot, 'fake snapshot', 'utf8');
+  try {
+    let receivedScript = '';
+    const payload = `{"count":1,"totalBytes":64,"variables":[{"name":"x","size":[4,2],"class":"double","bytes":64}],"backend":"local","notes":[]}`;
+    const fakeRun = (async (options: LocalRunOptions) => {
+      receivedScript = options.code ?? '';
+      await writeFile(join(runDir, 'dsh_workspace_result.json'), payload, 'utf8');
+      return {
+        output: payload,
+        fullChars: payload.length,
+        logPath: '',
+        workDir: runDir,
+        artifactsDir: '',
+        figures: [],
+        notes: [],
+        engine: { kind: 'matlab', executable: 'matlab', source: 'explicit' },
+      };
+    }) as NonNullable<PluginDeps['runLocal']>;
+    const tool = registerTools({ backend: 'local', persistWorkspace: true }, {
+      resolveBackend: async () => ({ kind: 'local', engine: { kind: 'matlab', executable: 'matlab', source: 'explicit' } }),
+      workspaceSnapshotPath: () => snapshot,
+      runLocal: fakeRun,
+    }).get('matlab_workspace')!;
+    const result = await tool.execute({}, {}) as { count: number; variables: Array<{ name: string; bytes: number }> };
+    assert.equal(result.count, 1);
+    assert.deepEqual(result.variables.map(({ name, bytes }) => [name, bytes]), [['x', 64]]);
+    assert.ok(receivedScript.includes("whos('-file'"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('matlab_session_status：渲染不依赖界面的结构描述', () => {
@@ -103,7 +204,7 @@ test('matlab_session_status：渲染不依赖界面的结构描述', () => {
 test('matlab_upload_and_run：参数、渲染与本地校验错误', async () => {
   const tool = registerTools().get('matlab_upload_and_run');
   assert.ok(tool);
-  assert.deepEqual(paramKeys(tool), ['cwd', 'files', 'main', 'timeoutSeconds']);
+  assert.deepEqual(paramKeys(tool), ['cwd', 'files', 'main', 'persistWorkspace', 'timeoutSeconds']);
   assert.deepEqual(tool.output.render({ main: 'demo.m' }, 'SUM=10'), [{ type: 'text', text: 'SUM=10' }]);
 
   // 本地校验在连浏览器之前完成，因此可以离线测试错误路径。

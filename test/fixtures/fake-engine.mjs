@@ -30,10 +30,13 @@ const artifactDir = driver ? driver[2] : '';
 const runDir = driver ? driver[3] : '';
 const driverPath = driver ? join(process.cwd(), `dsh_local_driver_${driver[1]}.m`) : '';
 const driverSource = driverPath && existsSync(driverPath) ? readFileSync(driverPath, 'utf8') : '';
+const userScriptPath = join(process.cwd(), 'main.m');
+const userScriptSource = existsSync(userScriptPath) ? readFileSync(userScriptPath, 'utf8') : '';
 const snapshotPath = /load\('([^']+)'\)/.exec(driverSource)?.[1] ?? '';
 const snapshotSave = /dsh_local_save_workspace\('([^']+)'\s*,\s*'([^']+)'\)/.exec(driverSource);
 const nextSnapshotPath = snapshotSave?.[1] ?? '';
 const snapshotNotesPath = snapshotSave?.[2] ?? '';
+const checkResultPath = /dshv_result_fid = fopen\('([^']+dsh_check_result_[^']+\.json)'/.exec(userScriptSource)?.[1]?.replace(/''/g, "'") ?? '';
 
 if (process.env.DSH_FAKE_PIDFILE) {
   writeFileSync(process.env.DSH_FAKE_PIDFILE, String(process.pid), 'utf8');
@@ -88,6 +91,13 @@ if (process.env.DSH_FAKE_SNAPSHOT_CONTENT && nextSnapshotPath && snapshotNotesPa
 } else if (process.env.DSH_FAKE_SNAPSHOT_NOTE && snapshotNotesPath) {
   writeFileSync(snapshotNotesPath, `${process.env.DSH_FAKE_SNAPSHOT_NOTE}\nDSH_WORKSPACE_EMPTY\n`, 'utf8');
   writeFileSync(nextSnapshotPath, 'EMPTY MAT SNAPSHOT', 'utf8');
+}
+
+if (process.env.DSH_FAKE_CHECK_PAYLOAD && checkResultPath) {
+  writeFileSync(checkResultPath, process.env.DSH_FAKE_CHECK_PAYLOAD, 'utf8');
+}
+if (process.env.DSH_FAKE_WORKSPACE_PAYLOAD && userScriptSource.includes('dsh_workspace_result.json')) {
+  writeFileSync(join(process.cwd(), 'dsh_workspace_result.json'), process.env.DSH_FAKE_WORKSPACE_PAYLOAD, 'utf8');
 }
 
 const figureCount = Number(process.env.DSH_FAKE_FIGURES ?? '0');

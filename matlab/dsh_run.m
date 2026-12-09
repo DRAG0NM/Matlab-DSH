@@ -1,5 +1,5 @@
-function dsh_run(fname, tok, runDir, cleanupScript)
-% DSH_RUN_VERSION=wave1-p1
+function dsh_run(fname, tok, runDir, cleanupScript, persistBase)
+% DSH_RUN_VERSION=wave2-p2
 %DSH_RUN  在隔离工作区运行一个 .m 脚本，把完整输出写入日志文件。
 %   命令行窗口的滚动区会随窗口大小变化，长输出可能把开始哨兵挤出去，
 %   所以完整输出必须落盘，窗口里通过尾部落盘提示和结束哨兵确认完成与截断。
@@ -10,6 +10,7 @@ function dsh_run(fname, tok, runDir, cleanupScript)
 %   cleanupScript : 可选，默认 false。为 true 时运行结束后删除本次上传的一次性
 %                   脚本（只由驱动在 code 模式传 true；用户自己的 .m 永远不删，
 %                   .log 也保留）。失败静默忽略。
+%   persistBase   : 可选，默认 false。为 true 时在 MATLAB base 工作区运行脚本。
 %
 % 为什么需要 runDir：上传的脚本可能落在 Files 面板的当前目录，而不是 MATLAB 的
 % pwd；脚本里用相对路径读同目录的数据文件时会找不到。这里在隔离工作区里临时
@@ -19,6 +20,9 @@ function dsh_run(fname, tok, runDir, cleanupScript)
     end
     if nargin < 4
         cleanupScript = false;
+    end
+    if nargin < 5
+        persistBase = false;
     end
     beginMark = ['<<<DSH', ':B:', tok, '>>>'];
     endMark   = ['<<<DSH', ':E:', tok, '>>>'];
@@ -59,7 +63,21 @@ function dsh_run(fname, tok, runDir, cleanupScript)
     try
         out = '';
         try
-            out = evalc('dsh_runIsolated(fname)');
+            if persistBase
+                dshv_execution_path = which(fname);
+                if isempty(dshv_execution_path)
+                    dshv_execution_info = dir(fname);
+                    if ~isempty(dshv_execution_info)
+                        dshv_execution_path = fullfile(dshv_execution_info(1).folder, dshv_execution_info(1).name);
+                    else
+                        dshv_execution_path = fname;
+                    end
+                end
+                dshv_eval_command = ['run(''' strrep(dshv_execution_path, '''', '''''') ''')'];
+                out = evalc('evalin(''base'', dshv_eval_command)');
+            else
+                out = evalc('dsh_runIsolated(fname)');
+            end
         catch err
             out = [out sprintf('\n[mrun] MATLAB 错误: %s\n', err.message)]; %#ok<SPRINTFN>
         end
