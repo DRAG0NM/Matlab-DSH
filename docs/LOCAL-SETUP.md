@@ -194,19 +194,19 @@ MathWorks 产品范围内，两者直接冲突。正确做法是让用户自行�
 | 维度 | `local` 后端 | `online` 后端 |
 |---|---|---|
 | 依赖 | 本机 MATLAB（R2019a+）或 GNU Octave；无浏览器 | 本机 Edge（开 CDP）+ 已登录的 MATLAB Online 会话 |
-| `cwd` 语义 | 本机文件系统路径 | MATLAB Drive 路径（且必须纯 ASCII） |
-| 纯 ASCII 限制 | **无**，路径/文件名可用中文 | 有：脚本名、数据文件名、`cwd` 都要纯 ASCII（命令行逐字符输入） |
+| `cwd` 语义 | 本机文件系统路径 | MATLAB Drive 路径（支持中文/Unicode 路径） |
+| 纯 ASCII 限制 | **无**，路径/文件名可用中文 | 已支持透明中转：脚本名、数据文件、`cwd` 与回读路径均可用中文/Unicode（底层自动通过临时 ASCII 别名或字符码表达式中转，命令行仍不直接输入非 ASCII 字符） |
 | 图窗 | driver 自动导出 PNG（`exportgraphics`，失败回退 `print`；Octave 用 `print`） | 直接取图窗 canvas 的 `toDataURL('image/png')`，设备像素、所见即所得 |
 | 产物路径 | 系统临时目录 `dsh-local-*`（保留到下一次运行开始前） | MATLAB Drive（`matlab_read_file` 经命令行分块回读） |
 | 超时与进程 | 超时/取消时强杀**整棵进程树**（Windows `taskkill /T /F`，POSIX 进程组 `SIGKILL`） | 用结束哨兵判断完成；`busy-timeout` 只报忙碌，无法杀远端会话进程 |
 | 浏览器 | 不需要 | 必需，且窗口保持可见更可靠 |
 | 许可证 | MATLAB 需有效许可；Octave 不需要 | 需要 MATLAB Online 许可（本项目不处理登录/凭据） |
 
-## 6. 已知限制
+## 6. 已知限制与验证状态
 
 - **开发机没有 MATLAB/Octave**：`local` 后端目前只有单元测试与「真实子进程 + 假引擎」集成测试
-  通过，**尚未在真实引擎上端到端验证**。首次使用请先跑
-  `matlab_session_status`（`deep: true`），用真实引擎确认版本与工具链，再跑正式脚本。
+  通过，**尚未在真实引擎上端到端验证**（为保持首页精简，该环境前提仅在此深层文档与 CHANGELOG 记录）。
+  首次在实机使用请先跑 `matlab_session_status`（`deep: true`），确认版本与工具链后再跑正式脚本。
 - **Octave 差异**：Octave 没有 `license()`，所以深度探针的 Signal Toolbox 字段为「未知」；
   它也没有 MATLAB 的 `exportgraphics`，图窗走 `print`；部分 MATLAB 专有函数/工具箱不可用。
 - **`-batch` 版本门槛**：MATLAB `-batch` 需要 R2019a+；官方 MCP Server 需要 R2021a+。

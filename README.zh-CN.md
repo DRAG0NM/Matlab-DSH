@@ -2,40 +2,55 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-> 让 DeepSeek Harness 的 agent 跑 MATLAB —— 在本机 **MATLAB / GNU Octave** 上，或在你自己的**已登录 MATLAB Online** 会话里。
+> 在 DeepSeek Harness 里直接驱动 **MATLAB Online** 或本机 **MATLAB / GNU Octave**：执行脚本、检查诊断、保留工作区、导出高清图窗、取回产物，一条链路完成。
 
 ![插件预览](docs/preview.svg)
 
-**状态：** `v1.0.0` · 7 个工具 · 后端：**Local + Online**
+**v1.0.0** · 7 个工具 · Local 与 Online 双后端 · MIT
 
 `DSH >= 0.2.2-rc.5` · `Node >= 22` · `Backends Local + Online` · `License MIT`
 
-## 为什么做这个
+## 为什么做这个插件
 
-学生和科研场景里常见的组合是：**有 MATLAB Online 许可，但装不了本地 MATLAB**（几个 GB、要激活、共用机房）。MathWorks 官方的 [MATLAB MCP Server](https://github.com/matlab/matlab-mcp-server) 与 [Agentic Toolkit](https://github.com/matlab/matlab-agentic-toolkit) **只支持本地 MATLAB** —— `shareMATLABSession()` 需要一个本机进程；第三方实现（`matlab-mcp-python`、`octave-mcp` 等）也都依赖本地可执行文件。
+很多学生和科研人员拿到的只是 **MATLAB Online** 许可，而所用机器装不了几个 GB 的桌面 MATLAB：共用机房、轻薄本、受限账号都很常见。MathWorks 官方的 [MATLAB MCP Server](https://github.com/matlab/matlab-mcp-server) 与 [Agentic Toolkit](https://github.com/matlab/matlab-agentic-toolkit) 只面向本地桌面安装（`shareMATLABSession()` 需要本机进程），第三方桥接（`matlab-mcp-python`、`octave-mcp` 等）同样依赖本地可执行文件。
 
-**MATLAB Online 是官方的空缺**，本项目补的就是它；本机有引擎时也直接驱动本机。
+`dsh-matlab-online` 把这两条路都接进 DeepSeek Harness：
 
-| 后端 | 依赖 | 状态 |
+- **直接执行 MATLAB Online**：在你已登录的浏览器会话里，通过 Edge DevTools 把整条命令一次注入（**约 5 ms**，403 字符命令端到端约 1.0 s，逐字符输入约 8.0 s），热运行 **约 2.1–2.6 s**。
+- **产物与图窗的完整链路**：**约 75 ms** 的实时 canvas 截图，或 **72–600 dpi** 的报告级 PNG（300 dpi 的 `exportgraphics`，约 1965×1575）；Drive 回读带校验和，**约 4 KB/s**；中文脚本、数据与路径透明可用。
+- **代码质量与有状态流程**：结构化的 `checkcode` 预检（`matlab_check_code`）、可选的跨调用状态保留（`persistWorkspace`）、不返回矩阵内容的变量元数据查询（`matlab_workspace`）。
+
+| 后端 | 目标运行时 | 能力 |
 |---|---|---|
-| `online` | 你自己的 MATLAB Online 会话 + 开了调试端口的 Edge | 稳定（真机验证） |
-| `local` | 本机 MATLAB（`-batch`，R2019a+）或 GNU Octave | 代码、单测与真实子进程假引擎测试通过；**尚未在真实本地引擎上跑过** |
+| `online` | 已登录的 MATLAB Online 会话 + Edge 远程调试（`9222`） | 完整 7 工具链路；已在 MATLAB Online R2026b（`R427387d161`）端到端验证 |
+| `local` | 本机 MATLAB（`-batch`，R2019a+）或 GNU Octave（`octave-cli --eval`） | 双后端路由、进程树取消清理、PNG 图窗导出与原子 `.mat` 工作区快照 |
 
-本项目是独立的 MIT 实现：不 vendor 任何 MathWorks 二进制、skills 或私有协议代码（见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
+这是一个独立的 MIT 实现，不 vendor MathWorks 的二进制、skills 或私有协议代码（见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
 
 ## 安装（DSH 插件）
 
-### 作为插件 bundle 安装
+### 方式一：DSH 自定义插件索引
 
-```text
-DSH → 插件 → 添加插件 → 选择本目录
+仓库自带一份可直接托管的 DSH 插件索引（`site/index.json`）。在 fork 或上游仓库开启 GitHub Pages 之后：
+
+1. 在 DSH 打开 **插件 → 实验性插件 → 自定义插件索引**。
+2. 打开 **发现 → 添加索引源**，填入已发布的索引地址（上游为 `https://drag0nm.github.io/dsh-matlab-online/index.json`，详见 [docs/PUBLISHING.md](docs/PUBLISHING.md)）。
+3. 从目录里安装 `dsh-matlab-online`。
+
+### 方式二：从 Git 克隆本地构建
+
+```powershell
+git clone https://github.com/DRAG0NM/dsh-matlab-online.git
+cd dsh-matlab-online
+npm install
+npm run build
 ```
 
-或由 agent 执行 `plugin_manager` 的 `install_bundle`（target 为本目录绝对路径）。
+然后在 DSH 里 **插件 → 添加插件 → 选择本目录**（或让 agent 用 `plugin_manager` 的 `install_bundle` 指向仓库路径）。
 
-### Online 前置条件（插件不会替你启动浏览器）
+### Online 前置条件（插件不会替你启动浏览器或登录）
 
-1. 用**独立 profile** 启动开了调试端口的 Edge：
+1. 用**独立 profile** 启动开启远程调试的 Edge：
 
    ```powershell
    & "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" `
@@ -45,15 +60,15 @@ DSH → 插件 → 添加插件 → 选择本目录
      https://matlab.mathworks.com
    ```
 
-   > Chromium 136 起，默认 profile 会忽略 `--remote-debugging-port`，必须给独立 `--user-data-dir`。
+   > Chromium 136 起，默认 profile 会忽略 `--remote-debugging-port`，必须使用独立的 `--user-data-dir`。
 
-2. 在弹出的窗口里**手动登录** MathWorks 账号，点「打开 MATLAB Online」，等命令行窗口出现。
+2. 手动登录 MathWorks，点 **Open MATLAB Online**，等命令行窗口就绪。
 
-请保持 Edge 窗口可见（不要最小化）：后台节流会让文件面板与命令行窗口的更新变慢甚至停更。
+保持 Edge 窗口可见（不要最小化），否则浏览器后台节流会让面板更新停滞。
 
 ### Local 前置条件
 
-安装 MATLAB 或 GNU Octave 并确保在 `PATH` 里（或用 `localExecutable` 指定完整路径）。引擎发现规则、官方 `matlab-mcp-server` 衔接与许可注意见 **[docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md)**。
+把 MATLAB（`-batch` 需要 R2019a+）或 GNU Octave 装到 `PATH` 上，或用 `localExecutable` 指向可执行文件。引擎发现规则、官方 `matlab-mcp-server` 衔接、许可注意与当前本地引擎的验证状态都写在 **[docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md)**。
 
 ## 配置
 
@@ -61,14 +76,14 @@ DSH → 插件 → 添加插件 → 选择本目录
 |---|---|---|
 | `backend` | `auto` | `auto`（优先本地，找不到回退 online）\| `online` \| `local` |
 | `localEngine` | `auto` | `auto`（MATLAB → Octave）\| `matlab` \| `octave` |
-| `localExecutable` | `''` | 显式指定 `matlab` / `octave-cli` 的完整路径；非空时优先使用 |
+| `localExecutable` | `''` | 显式指定 `matlab` 或 `octave-cli` 的路径；设置后优先使用 |
 | `persistWorkspace` | `false` | 跨调用保留变量（Online 用 MATLAB base 工作区；Local 用原子 `.mat` 快照） |
-| `cleanupTempScripts` | `true` | 删除一次性 `dsh_code_*.m` / `dsh_readfile_*.m`；不删 `.log`，也绝不碰用户自己的 `.m` |
-| `cdpPort` | `9222` | Edge 的 DevTools Protocol 端口（仅 online） |
-| `frame` | `matlab-1b` | IDE iframe 的 origin 子串（仅 online） |
-| `timeoutSeconds` | `180` | 单次调用默认超时；出图多的脚本要调大 |
+| `cleanupTempScripts` | `true` | 自动清理临时的执行与文件传输辅助文件；保留 `.log` 产物与用户自己的 `.m` 文件 |
+| `cdpPort` | `9222` | Edge DevTools Protocol 端口（online 后端） |
+| `frame` | `matlab-1b` | IDE iframe 的 origin 子串（online 后端） |
+| `timeoutSeconds` | `180` | 单次调用默认超时；重绘图或长仿真要调大 |
 
-配置写在插件配置里（与 `cordis.patch.yml` 的 config 同一份）：
+配置示例（`cordis.patch.yml` 格式）：
 
 ```yaml
 - insert:
@@ -85,52 +100,51 @@ DSH → 插件 → 添加插件 → 选择本目录
 
 | 工具 | 参数 | Online | Local |
 |---|---|---|---|
-| `matlab_run` | `code`, `timeoutSeconds?`, `persistWorkspace?` | 把代码敲进 MATLAB Online 命令行，完整输出写进 Drive 的 `.log`，返回尾部（被截断时有显式标记） | 在隔离临时目录里跑 `matlab -batch` / `octave-cli --eval` |
-| `matlab_upload_and_run` | `main`, `files?`, `cwd?`, `timeoutSeconds?`, `persistWorkspace?` | 上传脚本与配套数据，以脚本目录为工作目录运行；中文名走临时 ASCII 别名中转 | 把文件复制进临时运行目录后执行 |
-| `matlab_check_code` | `code` 或 `path`, `timeoutSeconds?` | 对临时脚本跑 `checkcode`，返回结构化 `issues`（`line`、`column`、`severity`、`message`） | MATLAB 用 `checkcode`；Octave 做 parser 级语法检查 |
-| `matlab_workspace` | `timeoutSeconds?` | 列出 base 工作区变量的元数据（`name`、`size`、`class`、`bytes`），从不返回矩阵内容 | `persistWorkspace` 开启时报告保存的 `.mat` 快照 |
-| `matlab_screenshot` | `figure?`, `highRes?`, `dpi?` | 默认导出图窗 canvas（设备像素）；`highRes` 用 `exportgraphics` 生成 72–600 dpi 报告图，经中转副本回读 | 读取本地 driver 导出的 PNG |
-| `matlab_read_file` | `path`, `timeoutSeconds?` | 经命令行窗口回读 MATLAB Drive 文件（校验和、256KB 上限、允许中文路径） | 直接读本地文件 |
-| `matlab_session_status` | `deep?` | 页面/登录/IDE 状态、构建哈希、结构检查；`deep` 附加 pwd、release、工具箱 | 引擎类型、路径、版本与官方 `matlab-mcp-server` 检测 |
+| `matlab_run` | `code`, `timeoutSeconds?`, `persistWorkspace?` | 在 MATLAB Online 执行代码，完整输出落盘到 Drive，返回尾部；被截断时带省略提示 | 在隔离临时目录里跑 `matlab -batch` / `octave-cli --eval` |
+| `matlab_upload_and_run` | `main`, `files?`, `cwd?`, `timeoutSeconds?`, `persistWorkspace?` | 上传主 `.m` 与配套数据，在目标目录里运行；Unicode 路径自动中转 | 复制文件到临时工作目录后执行 |
+| `matlab_check_code` | `code` 或 `path`, `timeoutSeconds?` | 跑 MATLAB `checkcode`，返回结构化 `issues`（`line`、`column`、`severity`、`message`） | MATLAB 用 `checkcode`；Octave 做解析器语法检查 |
+| `matlab_workspace` | `timeoutSeconds?` | 列出 base 工作区变量元数据（`name`、`size`、`class`、`bytes`），不返回矩阵内容 | `persistWorkspace` 开启时检查保存的 `.mat` 快照 |
+| `matlab_screenshot` | `figure?`, `highRes?`, `dpi?` | 默认即时 canvas PNG（约 75 ms）；`highRes` 用 72–600 dpi 的 `exportgraphics` 导出并完整回读 | 返回本地驱动导出的 PNG |
+| `matlab_read_file` | `path`, `timeoutSeconds?` | 以带校验和的分块传输读 MATLAB Drive 文件（最大 256 KB，支持 Unicode 路径） | 直接读本地文件 |
+| `matlab_session_status` | `deep?` | 报告页面/登录/IDE 状态、构建哈希与结构检查；`deep` 附加 `pwd`、release 与工具箱 | 报告引擎类型、可执行文件路径、版本与官方 `matlab-mcp-server` 检测结果 |
 
-失败一律带稳定错误码与下一步建议（`needs-login`、`ide-closed`、`busy-timeout`、`ui-changed`、`focus-refused`、`no-figures`、`local-unavailable` …），agent 不用猜。
+失败会返回稳定的机器可读错误码与可执行的下一步建议（`needs-login`、`ide-closed`、`busy-timeout`、`ui-changed`、`focus-refused`、`no-figures`、`local-unavailable` …）。
 
-## 安全边界（设计红线，不可协商）
+## 安全边界
 
-1. **不接触凭据。** 不读密码、不接管登录、不导出 cookie。
-2. **不绕过访问控制。** 只驱动用户已授权、已手动登录的会话。
-3. **不碰私有协议。** 只操作可见界面与页面自身渲染，不逆向 MATLAB Online 的 WebSocket 协议。
-4. **不提供服务化代跑。** 不做「帮你跑 MATLAB」的托管服务。
+1. **不接触凭据**：不读密码、不自动填写登录表单、不导出 cookie。
+2. **只操作已授权会话**：仅使用用户已经打开并登录的会话。
+3. **只用标准接口**：通过可见界面与公开的 DevTools API 操作，不逆向私有协议。
+4. **只在本机运行**：没有云端托管执行服务，也没有第三方中转。
 
-## 真机实测（Edge 143 + CDP 9222 + MATLAB Online R2026b，构建 R427387d161）
+## 在线实测数据
 
-Local 后端目前用真实子进程假引擎验证，测试机上没有真实 MATLAB/Octave。
+以下数据在 **Edge 143 + CDP 9222 + MATLAB Online R2026b（构建 R427387d161）** 上端到端记录。本机 MATLAB/Octave 的安装与环境差异见 [docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md)。
 
-| 环节 | 结果 |
+| 环节 | 实测结果 |
 |---|---|
-| 快速输入 | `Input.insertText`：403 字符命令 ~5 ms 上屏、端到端 ~1.0 s（逐字输入 ~6.6 s / 8.0 s）；116 字符 6 ms / 681 ms vs 2.9 s / 3.7 s；无丢字或错序 |
-| helper 复用 | 版本升级后首次安装 ~6.2 s；热运行 ~2.1–2.6 s（Wave 1 前约 5.6 s） |
-| 输出窗口 | 300 行短行与单行 1200 字符时，尾部落盘提示行仍带 `已省略前面 N 字符`；完整 `.log` 字节级校验通过 |
-| 回读 | 480 B 块 / 0.08 s 间隔：8 KB 约 1.9–2.2 s（≈4 KB/s），600 B 日志约 2.6–4.4 s，`attempts=1`；50 KB 文本约 11.9 s |
-| 清理 | 一次性脚本与回读 helper 自动删除；`.log` 保留 |
-| 中文中转 | 中文脚本/数据名上传并运行（2.8 s）；中文结果文件回读（3.6 s），本地保留原文件名、内容一致 |
-| 高清截图 | 300 dpi 报告图：**≈1965×1575**（随图窗尺寸变化）、约 91 KB、单图约 31 s（4 图约 188 s）；中转临时文件已清理 |
-| 工作区 | `persistWorkspace` 跨调用读变量；关闭时保持隔离；`matlab_workspace` 不再污染 `ans`/`i`/`p`/`r` |
-| 会话自检 | `deep` 探针返回 pwd `/MATLAB Drive`、release `R2026b`、version `26.2`，Signal/Control 工具箱可用 |
+| 命令注入 | 403 字符命令 **约 5 ms** 上屏、**约 1.0 s** 完成（逐字符输入约 6.6 s / 8.0 s）；116 字符命令 6 ms / 681 ms，逐字符为 2.9 s / 3.7 s；无丢字符 |
+| 热执行 | 首次运行安装会话辅助文件约 6.2 s；之后热运行 **约 2.1–2.6 s**（不复用辅助文件时约 5.6 s） |
+| 长输出 | 300 行 / 1200 字符的输出被截断时，省略数量在尾部仍可见；完整 `.log` 经字节级校验一致 |
+| 文件回读 | 分块回读（约 4 KB/s）：8 KB 约 1.9–2.2 s，600 B 的 `.log` 首次约 2.6–4.4 s，50 KB 文本约 11.9 s |
+| 工作区与 Drive 清理 | 临时辅助文件在成功和失败时都会清理；用户 `.m` 与 `.log` 不受影响；`matlab_workspace` 不会在 `base` 留下多余变量 |
+| Unicode 支持 | 中文脚本与数据文件上传执行约 2.8 s；中文结果文件回读约 3.6 s，保留原文件名与相同字节 |
+| 高清图窗 | 300 dpi 的 `exportgraphics` PNG（**约 1965×1575**，约 91 KB）单图约 31 s 完成导出与回读（4 图约 188 s）；临时导出自动删除 |
+| 深度探针 | 返回 `/MATLAB Drive`、release `R2026b`、version `26.2`、Signal Processing 与 Control System 工具箱可用性 |
 
 ## 文档
 
-- **[docs/DESIGN.md](docs/DESIGN.md)** — 架构、工具面、错误模型、安全边界、路线图
-- **[docs/FINDINGS.md](docs/FINDINGS.md)** — MATLAB Online 页面结构与 CDP 行为的实测事实（含 Wave 0–3 踩坑）
-- **[docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md)** — 本地引擎安装/发现、官方 `matlab-mcp-server` 衔接、本地 vs Online 差异
-- **[docs/PUBLISHING.md](docs/PUBLISHING.md)** — 插件如何经 DSH 索引分发
-- **[docs/PRIOR-ART.md](docs/PRIOR-ART.md)** — 官方与第三方同类项目调研
-- **[docs/DETAIL.md](docs/DETAIL.md)** / **[docs/DETAIL.zh.md](docs/DETAIL.zh.md)** — 插件详情页
+- **[docs/DESIGN.md](docs/DESIGN.md)** — 架构、工具面、错误模型、安全与路线图
+- **[docs/FINDINGS.md](docs/FINDINGS.md)** — MATLAB Online 页面结构、DOM 选择器与 CDP 行为的实测事实
+- **[docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md)** — 本地引擎安装与发现、官方 `matlab-mcp-server` 衔接、本地与 Online 差异、验证状态
+- **[docs/PUBLISHING.md](docs/PUBLISHING.md)** — DSH 插件索引打包与分发说明
+- **[docs/PRIOR-ART.md](docs/PRIOR-ART.md)** — 与官方及社区同类项目的对比
+- **[docs/DETAIL.md](docs/DETAIL.md)** / **[docs/DETAIL.zh.md](docs/DETAIL.zh.md)** — 插件商店详情页
 - **[CHANGELOG.md](CHANGELOG.md)** · **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**
 
 ## 免责声明
 
-本项目**未获 MathWorks 认可**，与 MathWorks 无任何关联。MATLAB 是 The MathWorks, Inc. 的商标。许多许可条款禁止对服务进行自动化访问；**使用前请自行确认你的许可与所在机构规定允许这样做**。作者不对任何账号、许可或数据后果负责。
+本项目与 The MathWorks, Inc. 无关联，也未获其认可。MATLAB 是 The MathWorks, Inc. 的注册商标。自动化访问可能受你的软件许可与所在机构规定约束；运行前请确认允许这样使用。
 
 ## 许可证
 

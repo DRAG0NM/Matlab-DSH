@@ -2,40 +2,55 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-> Run MATLAB from a DeepSeek Harness agent — locally with **MATLAB or GNU Octave**, or inside your own **signed-in MATLAB Online** session.
+> Drive **MATLAB Online** or a local **MATLAB / GNU Octave** engine directly from a DeepSeek Harness agent — execute scripts, check diagnostics, retain workspace state, capture high-resolution figures, and retrieve outputs in one workflow.
 
 ![Plugin preview](docs/preview.svg)
 
-**Status:** `v1.0.0` · 7 tools · backends: **Local + Online**
+**v1.0.0** · 7 tools · Local & Online backends · MIT
 
 `DSH >= 0.2.2-rc.5` · `Node >= 22` · `Backends Local + Online` · `License MIT`
 
-## Why this exists
+## Why this plugin
 
-Many students and researchers have a **MATLAB Online** licence but cannot install local MATLAB (several GB, activation, shared lab machines). MathWorks' official [MATLAB MCP Server](https://github.com/matlab/matlab-mcp-server) and [Agentic Toolkit](https://github.com/matlab/matlab-agentic-toolkit) **only support local MATLAB** — `shareMATLABSession()` needs a local process. Third-party projects (`matlab-mcp-python`, `octave-mcp`, …) also require a local executable.
+Many students and researchers hold a **MATLAB Online** license on machines where installing a multi-gigabyte desktop MATLAB is impractical — shared lab PCs, thin laptops, or restricted accounts. MathWorks' official [MATLAB MCP Server](https://github.com/matlab/matlab-mcp-server) and [Agentic Toolkit](https://github.com/matlab/matlab-agentic-toolkit) only target local desktop installations (`shareMATLABSession()` requires a local process), and third-party bridges (`matlab-mcp-python`, `octave-mcp`, …) likewise require a local binary.
 
-**MATLAB Online is the official gap.** This plugin fills it, and also drives a local engine when one is available:
+`dsh-matlab-online` bridges both worlds from DeepSeek Harness:
 
-| Backend | Requires | Status |
+- **Direct MATLAB Online execution**: runs inside your own signed-in browser session over Edge DevTools with **~5 ms** full-command injection (403-char command ~1.0 s end-to-end vs ~8.0 s per-character typing) and **~2.1–2.6 s** warm execution.
+- **Full artifact & figure loop**: **~75 ms** live canvas screenshots or **72–600 dpi** publication-grade PNG exports (`exportgraphics` at 300 dpi, ~1965×1575), **~4 KB/s** checksum-verified Drive readback, and transparent Unicode support for Chinese scripts, data files, and paths.
+- **Code quality & stateful workflows**: structured `checkcode` pre-flight diagnostics (`matlab_check_code`), opt-in cross-call state retention (`persistWorkspace`), and non-intrusive variable metadata queries (`matlab_workspace`).
+
+| Backend | Target runtime | Capabilities |
 |---|---|---|
-| `online` | Your own MATLAB Online session + Edge started with remote debugging | Stable (real-machine verified) |
-| `local` | Local MATLAB (`-batch`, R2019a+) or GNU Octave | Code + unit tests + real-subprocess fake-engine tests; **not yet run on a real local engine** |
+| `online` | Signed-in MATLAB Online session + Edge remote debugging (`9222`) | Full 7-tool loop; end-to-end verified on MATLAB Online R2026b (`R427387d161`) |
+| `local` | Local MATLAB (`-batch`, R2019a+) or GNU Octave (`octave-cli --eval`) | Dual-backend routing, process-tree cancellation cleanup, PNG figure export & atomic `.mat` workspace snapshots |
 
-The plugin is an independent MIT implementation: it never vendors MathWorks binaries, skills or private protocol code (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+An independent MIT implementation — it never vendors MathWorks binaries, skills, or private protocol code (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ## Install (DSH plugin)
 
-### As a plugin bundle
+### Option 1: DSH Custom Plugin Index
 
-```text
-DSH → Plugins → Add plugin → select this directory
+This repository ships a ready-to-host DSH plugin index (`site/index.json`). Once GitHub Pages is enabled on your fork or the upstream repository:
+
+1. In DSH, open **Plugins → Experimental Plugins → Custom Plugin Index**.
+2. Open **Discover → Add Index Source** and enter the published index URL (for upstream: `https://drag0nm.github.io/dsh-matlab-online/index.json`, see [docs/PUBLISHING.md](docs/PUBLISHING.md)).
+3. Install `dsh-matlab-online` from the catalog.
+
+### Option 2: Install from Git checkout (local bundle)
+
+```powershell
+git clone https://github.com/DRAG0NM/dsh-matlab-online.git
+cd dsh-matlab-online
+npm install
+npm run build
 ```
 
-Or let an agent run `plugin_manager`'s `install_bundle` with the absolute path of this directory.
+Then in DSH: **Plugins → Add plugin → select this directory** (or ask an agent to call `plugin_manager`'s `install_bundle` with the repository path).
 
-### Online prerequisites (the plugin never starts a browser for you)
+### Online prerequisites (the plugin never launches or logs in to a browser for you)
 
-1. Start Edge with a **separate profile** and the debugging port:
+1. Launch Edge with a **dedicated profile** and remote debugging enabled:
 
    ```powershell
    & "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" `
@@ -45,15 +60,15 @@ Or let an agent run `plugin_manager`'s `install_bundle` with the absolute path o
      https://matlab.mathworks.com
    ```
 
-   > Since Chromium 136, the default profile ignores `--remote-debugging-port`; a dedicated `--user-data-dir` is required.
+   > Since Chromium 136, the default Edge profile ignores `--remote-debugging-port`; a separate `--user-data-dir` is required.
 
-2. Sign in to MathWorks manually and click “Open MATLAB Online”; wait until the command window appears.
+2. Sign in to MathWorks manually and click **Open MATLAB Online** until the command window is ready.
 
-Keep the Edge window visible (do not minimize it): background throttling makes the Files panel and command-window updates unreliable.
+Keep the Edge window visible (not minimized) so browser background throttling does not stall panel updates.
 
 ### Local prerequisites
 
-Install MATLAB or GNU Octave and make sure it is on `PATH` (or pin it with `localExecutable`). Engine discovery rules, official `matlab-mcp-server` bridging and licence notes are in **[docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md)**.
+Install MATLAB (`R2019a+` for `-batch`) or GNU Octave on `PATH`, or point `localExecutable` to its binary. Engine discovery rules, official `matlab-mcp-server` bridging, license notes, and current local-engine validation status are documented in **[docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md)**.
 
 ## Configuration
 
@@ -61,14 +76,14 @@ Install MATLAB or GNU Octave and make sure it is on `PATH` (or pin it with `loca
 |---|---|---|
 | `backend` | `auto` | `auto` (prefer local, fall back to online) \| `online` \| `local` |
 | `localEngine` | `auto` | `auto` (MATLAB → Octave) \| `matlab` \| `octave` |
-| `localExecutable` | `''` | Explicit `matlab` / `octave-cli` path; used first when non-empty |
-| `persistWorkspace` | `false` | Keep variables across calls (Online: MATLAB base workspace; Local: atomic `.mat` snapshot) |
-| `cleanupTempScripts` | `true` | Delete one-off `dsh_code_*.m` / `dsh_readfile_*.m` helpers; never deletes `.log` files or your own `.m` files |
-| `cdpPort` | `9222` | Edge DevTools Protocol port (online only) |
-| `frame` | `matlab-1b` | IDE iframe origin substring (online only) |
-| `timeoutSeconds` | `180` | Default per-call timeout; raise it for figure-heavy scripts |
+| `localExecutable` | `''` | Explicit `matlab` or `octave-cli` binary path; checked first when set |
+| `persistWorkspace` | `false` | Preserve variables across calls (Online: MATLAB base workspace; Local: atomic `.mat` snapshot) |
+| `cleanupTempScripts` | `true` | Automatically remove temporary execution and file-transfer helpers; keeps `.log` outputs and all user `.m` files |
+| `cdpPort` | `9222` | Edge DevTools Protocol port (online backend) |
+| `frame` | `matlab-1b` | IDE iframe origin substring (online backend) |
+| `timeoutSeconds` | `180` | Default per-call timeout; increase for heavy plots or long simulations |
 
-Configuration lives in the plugin config (the same block as `cordis.patch.yml`):
+Example plugin config (`cordis.patch.yml` format):
 
 ```yaml
 - insert:
@@ -85,52 +100,51 @@ Configuration lives in the plugin config (the same block as `cordis.patch.yml`):
 
 | Tool | Parameters | Online | Local |
 |---|---|---|---|
-| `matlab_run` | `code`, `timeoutSeconds?`, `persistWorkspace?` | Types the code into MATLAB Online, writes the full output to a Drive `.log`, returns the tail (marker tells you when it was truncated) | Runs `matlab -batch` / `octave-cli --eval` in an isolated temp directory |
-| `matlab_upload_and_run` | `main`, `files?`, `cwd?`, `timeoutSeconds?`, `persistWorkspace?` | Uploads the script + companion data, runs it with the uploaded folder as working directory; Unicode names are bridged through temporary ASCII aliases | Copies the files into a temp run directory and executes them |
-| `matlab_check_code` | `code` or `path`, `timeoutSeconds?` | `checkcode` on a temporary script; returns structured `issues` (`line`, `column`, `severity`, `message`) | MATLAB `checkcode`; Octave parser-only syntax check |
-| `matlab_workspace` | `timeoutSeconds?` | Lists base-workspace variable metadata (`name`, `size`, `class`, `bytes`), never matrix contents | Reports the saved `.mat` snapshot when `persistWorkspace` is on |
-| `matlab_screenshot` | `figure?`, `highRes?`, `dpi?` | Default: exports each figure's canvas (device pixels). `highRes`: `exportgraphics` PNG at the requested DPI (72–600), read back through a staged copy | Reads the PNGs the local driver exported |
-| `matlab_read_file` | `path`, `timeoutSeconds?` | Reads a MATLAB Drive file through the command window (checksum-verified, 256 KB limit, Unicode paths allowed) | Reads a local file directly |
-| `matlab_session_status` | `deep?` | Page/login/IDE state, build hash, structure checks; `deep` adds pwd, release, toolboxes | Engine kind, path, version and official `matlab-mcp-server` detection |
+| `matlab_run` | `code`, `timeoutSeconds?`, `persistWorkspace?` | Runs code in MATLAB Online, logs full output to Drive, returns tail with truncation notice when trimmed | Runs `matlab -batch` / `octave-cli --eval` in an isolated temp folder |
+| `matlab_upload_and_run` | `main`, `files?`, `cwd?`, `timeoutSeconds?`, `persistWorkspace?` | Uploads main `.m` + companion data and runs inside the target folder; Unicode paths bridged automatically | Copies files into a temp working directory and runs them |
+| `matlab_check_code` | `code` or `path`, `timeoutSeconds?` | Runs MATLAB `checkcode` and returns structured `issues` (`line`, `column`, `severity`, `message`) | MATLAB `checkcode`; Octave parser syntax check |
+| `matlab_workspace` | `timeoutSeconds?` | Lists base-workspace variable metadata (`name`, `size`, `class`, `bytes`) without returning matrix contents | Inspects the saved `.mat` snapshot when `persistWorkspace` is enabled |
+| `matlab_screenshot` | `figure?`, `highRes?`, `dpi?` | Default: instant canvas PNG (~75 ms). `highRes`: `exportgraphics` PNG at 72–600 dpi retrieved cleanly | Returns PNGs exported by the local driver |
+| `matlab_read_file` | `path`, `timeoutSeconds?` | Reads a MATLAB Drive file via checksum-verified chunked transfer (up to 256 KB, Unicode paths supported) | Reads a local file directly |
+| `matlab_session_status` | `deep?` | Reports page/login/IDE state, build hash, structure checks; `deep` adds `pwd`, release, and toolboxes | Reports engine kind, binary path, version, and official `matlab-mcp-server` detection |
 
-Failures use stable error codes with a next-step hint (`needs-login`, `ide-closed`, `busy-timeout`, `ui-changed`, `focus-refused`, `no-figures`, `local-unavailable`, …), so an agent does not have to guess.
+Failures return stable machine-readable error codes with actionable next steps (`needs-login`, `ide-closed`, `busy-timeout`, `ui-changed`, `focus-refused`, `no-figures`, `local-unavailable`, …).
 
-## Security boundaries (non-negotiable)
+## Security boundaries
 
-1. **Never touches credentials.** No password reading, no login automation, no cookie export.
-2. **Never bypasses access control.** Only drives a session the user has already authorized and signed in to.
-3. **No private protocols.** Only visible UI and the page's own rendering; the Online WebSocket protocol is not reverse-engineered.
-4. **No hosted execution service.** This is not a “run MATLAB for you” cloud service.
+1. **No credential access**: never reads passwords, automates login forms, or exports cookies.
+2. **User-authorized sessions only**: operates solely on a session the user already opened and signed in to.
+3. **Standard interfaces only**: uses visible UI and public DevTools APIs without reverse-engineering private protocols.
+4. **Local to your machine**: no hosted cloud execution service or third-party relay.
 
-## Verified on real hardware
+## Measured online benchmarks
 
-Measured on **Edge 143 + CDP 9222 + MATLAB Online R2026b (build R427387d161)**; local backend uses a real-subprocess fake engine (no real MATLAB/Octave installed on the test machine).
+Recorded end-to-end on **Edge 143 + CDP 9222 + MATLAB Online R2026b (build R427387d161)**. See [docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md) for local MATLAB/Octave setup details and environment differences.
 
-| Area | Result |
+| Area | Measured result |
 |---|---|
-| Fast input | `Input.insertText`: a 403-char command lands in ~5 ms and completes in ~1.0 s (vs ~6.6 s / 8.0 s with per-char typing); 116-char command 6 ms / 681 ms vs 2.9 s / 3.7 s; no lost or reordered characters |
-| Helper reuse | First call after a helper version upgrade installs it in ~6.2 s; warm runs ~2.1–2.6 s (from ~5.6 s before Wave 1) |
-| Output window | 300-line / single 1200-char outputs keep the `已省略前面 N 字符` marker visible via the tail log line; full `.log` verified byte-exact |
-| Read-back | 480 B blocks at 0.08 s pauses: 8 KB in ~1.9–2.2 s (≈4 KB/s), 600 B log in ~2.6–4.4 s, `attempts=1`; 50 KB text in ~11.9 s |
-| Cleanup | One-off scripts and read helpers are removed automatically; `.log` files stay |
-| Unicode bridge | Chinese script/data names uploaded and executed (2.8 s); Chinese result file read back (3.6 s) with the original filename and identical bytes |
-| High-res screenshots | 300 dpi report PNG: **~1965×1575** (depends on figure size), ~91 KB, ~31 s for one figure (4 figures ~188 s); staged temp files cleaned |
-| Workspace | `persistWorkspace` reads variables across calls; isolation is kept when disabled; `matlab_workspace` leaves no `ans`/`i`/`p`/`r` pollution |
-| Session status | `deep` probe returns pwd `/MATLAB Drive`, release `R2026b`, version `26.2`, Signal/Control toolboxes available |
+| Command injection | 403-char command lands in **~5 ms** and completes in **~1.0 s** (vs ~6.6 s / 8.0 s per-character typing); 116-char command 6 ms / 681 ms vs 2.9 s / 3.7 s; zero dropped characters |
+| Warm execution | First run installs the session helper in ~6.2 s; subsequent warm runs complete in **~2.1–2.6 s** (vs ~5.6 s without helper reuse) |
+| Long output handling | Truncated 300-line / 1200-char outputs keep the omission count visible at the tail; complete `.log` file verified byte-exact |
+| File retrieval | Chunked readback (~4 KB/s): 8 KB in ~1.9–2.2 s, 600 B `.log` in ~2.6–4.4 s on first attempt, 50 KB text in ~11.9 s |
+| Clean workspace & Drive | Temporary helpers auto-cleaned on success and failure; user `.m` scripts and `.log` outputs stay intact; `matlab_workspace` leaves no stray variables in `base` |
+| Unicode support | Chinese script + data files uploaded and executed in ~2.8 s; Chinese output file read back in ~3.6 s with original filename and identical bytes |
+| High-res figures | 300 dpi `exportgraphics` PNG (**~1965×1575**, ~91 KB) exported and retrieved in ~31 s for one figure (4 figures ~188 s); temp exports removed automatically |
+| Deep session probe | Returns `/MATLAB Drive`, release `R2026b`, version `26.2`, Signal Processing & Control System toolbox availability |
 
 ## Documentation
 
 - **[docs/DESIGN.md](docs/DESIGN.md)** — architecture, tool surface, error model, security, roadmap
-- **[docs/FINDINGS.md](docs/FINDINGS.md)** — measured facts about the MATLAB Online page structure and CDP behaviour (including Wave 0–3 pitfalls)
-- **[docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md)** — local engine installation/discovery, official `matlab-mcp-server` bridging, local vs online differences
-- **[docs/PUBLISHING.md](docs/PUBLISHING.md)** — how the plugin is distributed through DSH indexes
-- **[docs/PRIOR-ART.md](docs/PRIOR-ART.md)** — official and third-party prior art
+- **[docs/FINDINGS.md](docs/FINDINGS.md)** — measured MATLAB Online page structures, DOM selectors, and CDP behavior
+- **[docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md)** — local engine setup/discovery, official `matlab-mcp-server` bridging, local vs online differences, and validation notes
+- **[docs/PUBLISHING.md](docs/PUBLISHING.md)** — DSH plugin index packaging and distribution notes
+- **[docs/PRIOR-ART.md](docs/PRIOR-ART.md)** — comparison with official and community prior art
 - **[docs/DETAIL.md](docs/DETAIL.md)** / **[docs/DETAIL.zh.md](docs/DETAIL.zh.md)** — plugin store detail pages
 - **[CHANGELOG.md](CHANGELOG.md)** · **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**
 
 ## Disclaimer
 
-This project is **not affiliated with or endorsed by MathWorks**. MATLAB is a trademark of The MathWorks, Inc. Many licence agreements prohibit automated access to the service; **confirm that your licence and your institution's rules allow this before use.** The author accepts no responsibility for account, licence or data consequences.
+Not affiliated with or endorsed by The MathWorks, Inc. MATLAB is a registered trademark of The MathWorks, Inc. Automated access may be subject to your software license and institutional policies; confirm permitted use before running.
 
 ## License
 

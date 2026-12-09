@@ -15,9 +15,11 @@
 
 ```
 ┌──────────────────────────────────────────────────┐
-│ Tools（agent 可见，v0.4 已实现 5 个）             │
-│  matlab_run / matlab_screenshot / matlab_read_file│
-│  matlab_upload_and_run / matlab_session_status    │
+│ Tools（agent 可见，v1.0 已实现 7 个）               │
+│  matlab_run / matlab_upload_and_run /               │
+│  matlab_check_code / matlab_workspace /             │
+│  matlab_screenshot / matlab_read_file /             │
+│  matlab_session_status                              │
 └───────────────────────┬──────────────────────────┘
                         │ 统一的执行语义与错误模型
 ┌───────────────────────▼──────────────────────────┐
@@ -221,7 +223,5 @@ octave-cli --no-gui --silent --eval "<同上>"
 
 - **DSH 宿主内如何拉起 GUI 浏览器**：插件跑在 Electron 主进程，`spawn` 一个 GUI 进程在 Windows 上是否需要特殊处理（实测从 pwsh 启动可正常工作，宿主内待验证）。
 - **同一 profile 的并发**：Playwright/Chrome 的 profile 同一时刻只能被一个实例使用；多 session 并发需要排队或独立 profile。
-- **长时任务**：MATLAB Online 空闲会断连，工具需要"重连并续跑"还是"失败重试"，取决于实测。
-- **Files 面板与上传落点漂移（v0.5 前必须解决）**：实测 `#fileupload` 的落点跟随 Files 面板当前目录，可能与 `pwd` 不一致；页面被后台节流时面板列表与目录还会停更。当前用检索自愈兜底，产物收集要另想办法。
-- **图窗截图分辨率**：截图是屏幕渲染分辨率（设备像素），图窗小则图小；如需要更高分辨率，可让用户在 `matlab_run` 里先调大图窗尺寸或改用 `exportgraphics`。
+- **长时任务**：MATLAB Online 空闲会断连，工具需要"重连并续跑"还是"失败重试"，仍可结合场景继续细化。
 
