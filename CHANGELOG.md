@@ -3,7 +3,7 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 并使用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布] — 1.0.0 候选（Wave 1–4）
+## [1.0.0] - 2026-12-09
 
 ### 新增
 - **本地后端（v0.4）**：`backend: 'auto' | 'online' | 'local'` 与 `LocalMatlabBackend`
@@ -39,12 +39,11 @@
 - `readRemoteFile` 的 helper 清理移入 `finally`，重试耗尽也会删除
 
 ### 变更
-- `package.json` 的 `files` 增加 `README.zh-CN.md`、`THIRD_PARTY_NOTICES.md`、
-  `CHANGELOG.md`（`version` 仍为 `1.0.0-alpha.0`、`private` 未变，发版开关留待 1.0.0 决策）
+- **视觉资产**：`icon.svg` 与 `docs/preview.svg` 更新为工程控制与示波器风（纯几何 SVG）
+- `package.json` 升至 `1.0.0`（保留 `private: true`），`files` 增加 `README.zh-CN.md`、`THIRD_PARTY_NOTICES.md`、`CHANGELOG.md`，并刷新 `site/index.json`
 
 ### 计划中
-- `1.0.0`：视觉素材与发版开关（`version` / `private` / Pages 工作流）待主人拍板；
-  真实本地 MATLAB / GNU Octave 的实机回归（当前仅有单测与假引擎集成测试）
+- 真实本地 MATLAB / GNU Octave 的实机回归（当前仅有单测与假引擎集成测试）；npm 公开分发时再由作者放开 `private` 并执行 `npm publish`
 
 ## [1.0.0-alpha.0] - 2026-12-03
 

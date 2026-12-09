@@ -1,81 +1,124 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" role="img" aria-label="An agent drives a MATLAB Online session through a browser, then retrieves figures and files">
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" role="img" aria-label="Control Oscilloscope architecture: Dual backends feed command execution and high-resolution signal figures">
   <defs>
-    <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0f172a"/>
-      <stop offset="1" stop-color="#1e293b"/>
+    <linearGradient id="bgPA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07111f"/>
+      <stop offset="0.55" stop-color="#0c1c33"/>
+      <stop offset="1" stop-color="#102542"/>
     </linearGradient>
-    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1e293b"/>
-      <stop offset="1" stop-color="#172033"/>
+    <linearGradient id="cardPA" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#132945"/>
+      <stop offset="1" stop-color="#0d1d34"/>
     </linearGradient>
-    <linearGradient id="wave" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#38bdf8"/>
-      <stop offset="1" stop-color="#34d399"/>
+    <linearGradient id="orangeSig" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ea580c"/>
+      <stop offset="0.5" stop-color="#f97316"/>
+      <stop offset="1" stop-color="#fbbf24"/>
+    </linearGradient>
+    <linearGradient id="cyanBus" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0ea5e9"/>
+      <stop offset="1" stop-color="#22d3ee"/>
     </linearGradient>
   </defs>
 
-  <rect x="4" y="4" width="632" height="292" rx="18" fill="url(#panel)" stroke="#334155" stroke-width="2"/>
+  <!-- Canvas & Precision Grid -->
+  <rect x="4" y="4" width="632" height="292" rx="18" fill="url(#bgPA)" stroke="#1e3a5f" stroke-width="2"/>
+  <g stroke="#1b3556" stroke-width="1" opacity="0.45">
+    <path d="M40 52 h560 M40 100 h560 M40 148 h560 M40 196 h560 M40 244 h560"/>
+    <path d="M120 24 v252 M220 24 v252 M320 24 v252 M420 24 v252 M520 24 v252"/>
+  </g>
 
-  <!-- Agent card -->
+  <!-- Left: DSH Agent + Dual Backends (Local / Online) -->
   <g>
-    <rect x="40" y="82" width="140" height="136" rx="14" fill="url(#card)" stroke="#334155" stroke-width="2"/>
-    <circle cx="72" cy="112" r="6" fill="#38bdf8"/>
-    <circle cx="92" cy="112" r="6" fill="#818cf8" opacity="0.85"/>
-    <circle cx="112" cy="112" r="6" fill="#a78bfa" opacity="0.7"/>
-    <path d="M64 148 h92 a10 10 0 0 1 10 10 v22 a10 10 0 0 1 -10 10 h-58 l-16 14 v-14 h-18 a10 10 0 0 1 -10 -10 v-22 a10 10 0 0 1 10 -10 z" fill="#0b1220" stroke="#38bdf8" stroke-width="2"/>
-    <path d="M80 168 h52" stroke="#38bdf8" stroke-width="3" stroke-linecap="round" opacity="0.9"/>
-    <path d="M80 180 h34" stroke="#38bdf8" stroke-width="3" stroke-linecap="round" opacity="0.6"/>
-    <path d="M150 96 l4 9 9 4 -9 4 -4 9 -4 -9 -9 -4 9 -4 z" fill="#fbbf24"/>
+    <rect x="30" y="46" width="144" height="208" rx="14" fill="url(#cardPA)" stroke="#264b78" stroke-width="1.8"/>
+    <!-- Agent Header Pills -->
+    <circle cx="52" cy="68" r="5" fill="#22d3ee"/>
+    <circle cx="68" cy="68" r="5" fill="#f97316"/>
+    <rect x="84" y="63" width="70" height="10" rx="5" fill="#1b375b"/>
+    <!-- Local Backend Tile -->
+    <rect x="44" y="88" width="116" height="66" rx="10" fill="#091628" stroke="#22d3ee" stroke-width="1.5"/>
+    <rect x="56" y="100" width="22" height="22" rx="6" fill="#0e3a54" stroke="#22d3ee" stroke-width="1.4"/>
+    <path d="M62 107 l5 4 -5 4 M70 115 h4" fill="none" stroke="#22d3ee" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="86" y="102" width="58" height="7" rx="3.5" fill="#bae6fd" opacity="0.88"/>
+    <rect x="86" y="114" width="42" height="6" rx="3" fill="#38bdf8" opacity="0.45"/>
+    <rect x="56" y="132" width="92" height="10" rx="5" fill="#132d4e"/>
+    <rect x="59" y="134.5" width="38" height="5" rx="2.5" fill="#22d3ee" opacity="0.85"/>
+    <!-- Online Backend Tile -->
+    <rect x="44" y="168" width="116" height="68" rx="10" fill="#091628" stroke="#f97316" stroke-width="1.5"/>
+    <rect x="56" y="180" width="22" height="22" rx="6" fill="#431c10" stroke="#f97316" stroke-width="1.4"/>
+    <circle cx="67" cy="191" r="6" fill="none" stroke="#fb923c" stroke-width="1.8"/>
+    <path d="M61 191 h12 M67 185 c3 3 3 9 0 12 M67 185 c-3 3 -3 9 0 12" fill="none" stroke="#fb923c" stroke-width="1.2"/>
+    <rect x="86" y="182" width="58" height="7" rx="3.5" fill="#fed7aa" opacity="0.9"/>
+    <rect x="86" y="194" width="46" height="6" rx="3" fill="#fb923c" opacity="0.5"/>
+    <rect x="56" y="212" width="92" height="10" rx="5" fill="#132d4e"/>
+    <rect x="59" y="214.5" width="54" height="5" rx="2.5" fill="#f97316" opacity="0.9"/>
   </g>
 
-  <!-- Arrow: agent -> browser -->
-  <g stroke="#475569" stroke-width="3" stroke-linecap="round" stroke-dasharray="7 8" fill="none">
-    <path d="M198 150 h34"/>
-  </g>
-  <path d="M240 150 l-12 -7 v14 z" fill="#475569"/>
+  <!-- Telemetry Connectors Left -> Center -->
+  <path d="M174 121 C194 121, 194 138, 212 138" fill="none" stroke="url(#cyanBus)" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M174 202 C194 202, 194 162, 212 162" fill="none" stroke="url(#orangeSig)" stroke-width="2.8" stroke-linecap="round"/>
+  <circle cx="212" cy="138" r="4" fill="#22d3ee"/>
+  <circle cx="212" cy="162" r="4" fill="#f97316"/>
 
-  <!-- Browser + command window card -->
+  <!-- Center: MATLAB Command & Workspace Kernel -->
   <g>
-    <rect x="252" y="60" width="160" height="180" rx="14" fill="url(#card)" stroke="#334155" stroke-width="2"/>
-    <rect x="252" y="60" width="160" height="30" rx="14" fill="#0b1220"/>
-    <rect x="252" y="76" width="160" height="14" fill="#0b1220"/>
-    <circle cx="272" cy="75" r="4" fill="#f87171"/>
-    <circle cx="286" cy="75" r="4" fill="#fbbf24"/>
-    <circle cx="300" cy="75" r="4" fill="#34d399"/>
-    <rect x="316" y="69" width="82" height="12" rx="6" fill="#111c2f" stroke="#334155"/>
-    <path d="M272 116 h34 l10 10 -10 10 h-34 z" fill="none" stroke="#38bdf8" stroke-width="2.5"/>
-    <path d="M272 148 h96" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round"/>
-    <path d="M272 162 h68" stroke="#64748b" stroke-width="2.5" stroke-linecap="round"/>
-    <path d="M272 176 h84" stroke="#64748b" stroke-width="2.5" stroke-linecap="round"/>
-    <path d="M272 190 h52" stroke="#64748b" stroke-width="2.5" stroke-linecap="round"/>
-    <rect x="272" y="206" width="34" height="16" rx="4" fill="#0b1220" stroke="#38bdf8" stroke-width="2"/>
+    <rect x="216" y="38" width="194" height="224" rx="15" fill="url(#cardPA)" stroke="#2e598c" stroke-width="2"/>
+    <!-- Window Title Bar -->
+    <rect x="216" y="38" width="194" height="32" rx="15" fill="#091526"/>
+    <rect x="216" y="56" width="194" height="14" fill="#091526"/>
+    <circle cx="236" cy="54" r="4" fill="#f87171"/>
+    <circle cx="250" cy="54" r="4" fill="#fbbf24"/>
+    <circle cx="264" cy="54" r="4" fill="#34d399"/>
+    <rect x="282" y="48" width="110" height="12" rx="6" fill="#132844" stroke="#264b78"/>
+    <!-- Prompt & Command Block -->
+    <rect x="232" y="84" width="162" height="72" rx="10" fill="#071221" stroke="#1e3c62" stroke-width="1.5"/>
+    <path d="M245 101 l6 5 -6 5 M254 101 l6 5 -6 5" fill="none" stroke="#f97316" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="268" y="102" width="108" height="8" rx="4" fill="#38bdf8" opacity="0.9"/>
+    <rect x="245" y="121" width="84" height="6" rx="3" fill="#64748b"/>
+    <rect x="336" y="121" width="40" height="6" rx="3" fill="#34d399" opacity="0.8"/>
+    <rect x="245" y="135" width="114" height="6" rx="3" fill="#475569"/>
+    <!-- Check_code + Workspace Status Strip -->
+    <rect x="232" y="168" width="76" height="44" rx="9" fill="#081628" stroke="#234873"/>
+    <circle cx="248" cy="184" r="5" fill="#34d399"/>
+    <rect x="260" y="180" width="36" height="7" rx="3.5" fill="#cbd5e1" opacity="0.85"/>
+    <rect x="244" y="196" width="52" height="5" rx="2.5" fill="#34d399" opacity="0.5"/>
+    <rect x="318" y="168" width="76" height="44" rx="9" fill="#081628" stroke="#234873"/>
+    <rect x="330" y="179" width="14" height="10" rx="2.5" fill="#fbbf24" opacity="0.9"/>
+    <rect x="350" y="180" width="32" height="7" rx="3.5" fill="#cbd5e1" opacity="0.85"/>
+    <rect x="330" y="196" width="52" height="5" rx="2.5" fill="#f97316" opacity="0.65"/>
+    <!-- Execution Output Bar -->
+    <rect x="232" y="224" width="162" height="22" rx="7" fill="#071221" stroke="#22d3ee" stroke-opacity="0.45"/>
+    <rect x="242" y="231" width="72" height="8" rx="4" fill="url(#cyanBus)" opacity="0.9"/>
+    <rect x="322" y="231" width="60" height="8" rx="4" fill="#1e3c62"/>
   </g>
 
-  <!-- Arrow: browser -> figures/files -->
-  <g stroke="#475569" stroke-width="3" stroke-linecap="round" stroke-dasharray="7 8" fill="none">
-    <path d="M414 150 h34"/>
-  </g>
-  <path d="M456 150 l-12 -7 v14 z" fill="#475569"/>
+  <!-- Telemetry Connectors Center -> Right -->
+  <path d="M410 120 h36" fill="none" stroke="#f97316" stroke-width="3" stroke-linecap="round"/>
+  <path d="M452 120 l-10 -6 v12 z" fill="#fbbf24"/>
+  <path d="M410 190 h32" fill="none" stroke="#22d3ee" stroke-width="2.4" stroke-dasharray="5 5" stroke-linecap="round"/>
 
-  <!-- Figure card -->
+  <!-- Right: High-Res Oscilloscope Plot & Files -->
   <g>
-    <rect x="468" y="74" width="132" height="152" rx="14" fill="url(#card)" stroke="#334155" stroke-width="2"/>
-    <rect x="488" y="98" width="92" height="80" rx="4" fill="#0b1220" stroke="#334155" stroke-width="2"/>
-    <path d="M488 158 h92" stroke="#334155" stroke-width="2"/>
-    <path d="M488 138 h92" stroke="#334155" stroke-width="2" stroke-dasharray="4 5" opacity="0.7"/>
-    <path d="M488 118 h92" stroke="#334155" stroke-width="2" stroke-dasharray="4 5" opacity="0.7"/>
-    <path d="M496 166 C512 166 512 118 528 118 S544 148 560 148 S572 130 574 128" fill="none" stroke="url(#wave)" stroke-width="4" stroke-linecap="round"/>
-    <circle cx="528" cy="118" r="4" fill="#38bdf8"/>
-    <circle cx="574" cy="128" r="4" fill="#34d399"/>
-    <rect x="488" y="190" width="92" height="16" rx="6" fill="#0b1220" stroke="#334155" stroke-width="2"/>
-    <rect x="496" y="194" width="34" height="8" rx="4" fill="#38bdf8" opacity="0.85"/>
-    <rect x="536" y="194" width="34" height="8" rx="4" fill="#a78bfa" opacity="0.7"/>
-  </g>
-
-  <!-- footer dots -->
-  <g fill="#334155">
-    <circle cx="568" cy="258" r="5"/>
-    <circle cx="548" cy="258" r="5"/>
-    <circle cx="528" cy="258" r="5"/>
+    <rect x="456" y="46" width="154" height="208" rx="14" fill="url(#cardPA)" stroke="#264b78" stroke-width="1.8"/>
+    <!-- Plot Frame -->
+    <rect x="472" y="64" width="122" height="114" rx="8" fill="#06101e" stroke="#234770" stroke-width="1.6"/>
+    <g stroke="#173254" stroke-width="1">
+      <path d="M472 93 h122 M472 121 h122 M472 149 h122"/>
+      <path d="M502 64 v114 M533 64 v114 M564 64 v114"/>
+    </g>
+    <!-- Target Step Reference -->
+    <path d="M482 154 h18 v-48 h84" fill="none" stroke="#22d3ee" stroke-width="1.8" stroke-dasharray="4 4" opacity="0.8"/>
+    <!-- Damped Control Response Curve -->
+    <path d="M482 154 C495 154, 498 84, 513 84 C526 84, 528 130, 543 130 C556 130, 558 100, 571 100 C579 100, 582 108, 586 106"
+          fill="none" stroke="url(#orangeSig)" stroke-width="3.6" stroke-linecap="round"/>
+    <circle cx="513" cy="84" r="4.2" fill="#fbbf24" stroke="#06101e" stroke-width="1.5"/>
+    <circle cx="543" cy="130" r="3.5" fill="#f97316"/>
+    <circle cx="586" cy="106" r="3.8" fill="#22d3ee"/>
+    <!-- High-Res / Log Export Badges -->
+    <rect x="472" y="190" width="122" height="22" rx="7" fill="#081527" stroke="#234873"/>
+    <rect x="480" y="196" width="46" height="10" rx="5" fill="url(#orangeSig)"/>
+    <rect x="532" y="196" width="54" height="10" rx="5" fill="#183559"/>
+    <rect x="472" y="220" width="122" height="20" rx="7" fill="#081527" stroke="#234873"/>
+    <rect x="480" y="226" width="32" height="8" rx="4" fill="#22d3ee" opacity="0.85"/>
+    <rect x="518" y="226" width="66" height="8" rx="4" fill="#34d399" opacity="0.65"/>
   </g>
 </svg>

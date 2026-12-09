@@ -215,8 +215,7 @@ octave-cli --no-gui --silent --eval "<同上>"
 | `v0.3` ✅ | `matlab_screenshot`（canvas 截图回传）+ `matlab_session_status` 自检 + 错误模型 + 输出截断提示（实测通过） |
 | `v0.4` ✅ | 本地后端（`matlab -batch` / `octave-cli --eval`）+ `backend=auto/online/local` 调度 + 本地图窗导出/回读/自检。**代码与单测完成；本机无 MATLAB/Octave，真实引擎待有环境的机器验证** |
 | `v0.5` ✅ | 产物收集：`matlab_read_file`（分块回读 + 校验和）、`matlab_upload_and_run`（上传脚本与数据后运行） |
-| `v1.0-alpha` ✅ | 7 工具（+`matlab_check_code` / `matlab_workspace`）、`persistWorkspace`、`Input.insertText` 快路径、helper 版本门禁、480B/0.08s 回读、Unicode 透明中转、`highRes` 报告图、`cleanupTempScripts`；双语 README 与第三方声明 |
-| `v1.0` | 视觉素材与发版开关（version/private/Pages）待定；真实本地 MATLAB/Octave 实机回归 |
+| `v1.0.0` ✅ | 7 工具（+`matlab_check_code` / `matlab_workspace`）、`persistWorkspace`、`Input.insertText` 快路径、helper 版本门禁、480B/0.08s 回读、Unicode 透明中转、`highRes` 报告图、`cleanupTempScripts`；双语 README、第三方声明、工程控制视觉与 `site/index.json` 刷新（真实本地 MATLAB/Octave 引擎待有环境机器验证） |
 
 ## 未决问题
 

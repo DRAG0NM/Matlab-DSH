@@ -6,7 +6,7 @@
 
 ![插件预览](docs/preview.svg)
 
-**状态：** `v1.0.0-alpha.0` · 7 个工具 · 后端：**Local + Online**
+**状态：** `v1.0.0` · 7 个工具 · 后端：**Local + Online**
 
 `DSH >= 0.2.2-rc.5` · `Node >= 22` · `Backends Local + Online` · `License MIT`
 

@@ -6,7 +6,7 @@
 
 ![Plugin preview](docs/preview.svg)
 
-**Status:** `v1.0.0-alpha.0` · 7 tools · backends: **Local + Online**
+**Status:** `v1.0.0` · 7 tools · backends: **Local + Online**
 
 `DSH >= 0.2.2-rc.5` · `Node >= 22` · `Backends Local + Online` · `License MIT`
 
