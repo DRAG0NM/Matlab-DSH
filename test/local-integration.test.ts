@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn, type SpawnOptions } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -35,6 +36,32 @@ function deps(fakeEnv: NodeJS.ProcessEnv, extra: Partial<LocalRunDeps> = {}): Lo
 
 function codeRun(overrides: Partial<LocalRunOptions> = {}): LocalRunOptions {
   return { mode: 'code', code: "disp('hi')", timeoutMs: 5000, engine: ENGINE, ...overrides };
+}
+
+function matlabCodeWithoutStringsAndComments(source: string): string {
+  let result = '';
+  for (let index = 0; index < source.length; index += 1) {
+    if (source[index] === '%') {
+      while (index < source.length && source[index] !== '\n' && source[index] !== '\r') index += 1;
+      result += '\n';
+      continue;
+    }
+    if (source[index] === "'") {
+      index += 1;
+      while (index < source.length) {
+        if (source[index] === "'" && source[index + 1] === "'") {
+          index += 2;
+          continue;
+        }
+        if (source[index] === "'") break;
+        index += 1;
+      }
+      result += ' ';
+      continue;
+    }
+    result += source[index];
+  }
+  return result;
 }
 
 function processAlive(pid: number): boolean {
@@ -227,6 +254,114 @@ test('runLocal：下一次运行开始时清理上一次的工作目录', async 
   assert.notEqual(first.workDir, second.workDir);
   assert.equal(existsSync(first.workDir), false);
   assert.equal(existsSync(second.workDir), true);
+});
+
+test('runLocal persistWorkspace：跨调用装载并原子替换 MAT 快照', async (t) => {
+  const dir = await tempDir(t);
+  const workspaceDir = join(dir, 'workspace');
+  const snapshotPath = join(workspaceDir, 'workspace.mat');
+  const first = await runLocal(
+    codeRun({ persistWorkspace: true, workspaceDir }),
+    deps({ DSH_FAKE_SNAPSHOT_CONTENT: 'first snapshot' }),
+  );
+  assert.equal(await readFile(snapshotPath, 'utf8'), 'first snapshot');
+  const second = await runLocal(
+    codeRun({ persistWorkspace: true, workspaceDir }),
+    deps({ DSH_FAKE_EXPECT_SNAPSHOT: '1', DSH_FAKE_SNAPSHOT_CONTENT: 'second snapshot' }),
+  );
+  assert.match(second.output, /SNAPSHOT=first snapshot/);
+  assert.equal(await readFile(snapshotPath, 'utf8'), 'second snapshot');
+  const driver = (await readdir(second.workDir)).find((name) => /^dsh_local_driver_.*\.m$/.test(name));
+  assert.ok(driver);
+  const source = await readFile(join(second.workDir, driver), 'utf8');
+  assert.ok(source.includes(`load('${snapshotPath}')`));
+  assert.match(source, /dsh_local_save_workspace\('.*workspace-[A-Za-z0-9]+\.next\.mat'/);
+  assert.ok(source.includes("save(path, '-struct', 'dshl_internal_empty', '-v7')"));
+  assert.ok(source.includes("dshl_internal_plainClass = {'double','single','logical','char','string','sq_string','cell','struct','int8','uint8','int16','uint16','int32','uint32','int64','uint64'}"));
+  const plainClassGuard = source.indexOf('if ~any(strcmp(dshl_internal_class, dshl_internal_plainClass))');
+  const figureHandleCheck = source.indexOf('any(ishandle(');
+  assert.ok(plainClassGuard >= 0 && figureHandleCheck > plainClassGuard, 'ishandle 只在排除数值、字符、cell 与 struct 类型后调用');
+  assert.ok(source.includes("strncmp(dshl_internal_name, 'dshl_internal_', 14)"));
+  assert.doesNotMatch(matlabCodeWithoutStringsAndComments(source), /(?:^|[^A-Za-z0-9_])_[A-Za-z][A-Za-z0-9_]*/m);
+  assert.notEqual(first.workDir, second.workDir);
+});
+
+test('runLocal persistWorkspace：默认关闭时不创建快照', async (t) => {
+  const dir = await tempDir(t);
+  const workspaceDir = join(dir, 'workspace');
+  const result = await runLocal(codeRun({ workspaceDir }), deps({ DSH_FAKE_SNAPSHOT_CONTENT: 'ignored' }));
+  assert.equal(existsSync(workspaceDir), false);
+  const driver = (await readdir(result.workDir)).find((name) => /^dsh_local_driver_.*\.m$/.test(name));
+  assert.ok(driver);
+  const source = await readFile(join(result.workDir, driver), 'utf8');
+  assert.ok(!source.includes('dsh_local_save_workspace'));
+});
+
+test('runLocal persistWorkspace：快照失败保留旧状态，跳过原因进入 notes', async (t) => {
+  const dir = await tempDir(t);
+  const workspaceDir = join(dir, 'workspace');
+  await mkdir(workspaceDir, { recursive: true });
+  const snapshotPath = join(workspaceDir, 'workspace.mat');
+  await writeFile(snapshotPath, 'old snapshot');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 180);
+  try {
+    await assert.rejects(
+      () => runLocal(
+        codeRun({ persistWorkspace: true, workspaceDir, signal: controller.signal }),
+        deps({ DSH_FAKE_SLEEP: '5000' }),
+      ),
+      (error: unknown) => error instanceof Error && error.name === 'AbortError',
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.equal(await readFile(snapshotPath, 'utf8'), 'old snapshot');
+
+  await assert.rejects(
+    () => runLocal(
+      codeRun({ persistWorkspace: true, workspaceDir, timeoutMs: 180 }),
+      deps({ DSH_FAKE_SLEEP: '5000' }),
+    ),
+    (error: unknown) => error instanceof MatlabError && error.code === 'busy-timeout',
+  );
+  assert.equal(await readFile(snapshotPath, 'utf8'), 'old snapshot');
+
+  const failedEngine = await runLocal(
+    codeRun({ persistWorkspace: true, workspaceDir }),
+    deps({ DSH_FAKE_EXIT: '3', DSH_FAKE_SNAPSHOT_CONTENT: 'must not commit' }),
+  );
+  assert.ok(failedEngine.notes.some((note) => /保留了上一次工作区快照/.test(note)));
+  assert.equal(await readFile(snapshotPath, 'utf8'), 'old snapshot');
+
+  const result = await runLocal(
+    codeRun({ persistWorkspace: true, workspaceDir }),
+    deps({ DSH_FAKE_SNAPSHOT_NOTE: 'callback 已跳过：函数句柄' }),
+  );
+  assert.ok(result.notes.some((note) => /callback 已跳过：函数句柄/.test(note)));
+  assert.equal(await readFile(snapshotPath, 'utf8'), 'EMPTY MAT SNAPSHOT');
+});
+
+test('runLocal persistWorkspace：同一快照路径的并发调用串行执行', async (t) => {
+  const dir = await tempDir(t);
+  const workspaceDir = join(dir, 'workspace');
+  let active = 0;
+  let maximumActive = 0;
+  const spawnImpl = ((file: string, args: readonly string[], options: SpawnOptions) => {
+    active += 1;
+    maximumActive = Math.max(maximumActive, active);
+    const child = spawn(file, [...args], options);
+    child.once('close', () => { active -= 1; });
+    return child;
+  }) as LocalRunDeps['spawnImpl'];
+  const run = (content: string) => runLocal(
+    codeRun({ persistWorkspace: true, workspaceDir }),
+    deps({ DSH_FAKE_SLEEP: '100', DSH_FAKE_SNAPSHOT_CONTENT: content }, { spawnImpl }),
+  );
+  await Promise.all([run('first'), run('second')]);
+  assert.equal(maximumActive, 1);
+  assert.equal(await readFile(join(workspaceDir, 'workspace.mat'), 'utf8'), 'second');
 });
 
 test('runLocal spawn ENOENT：抛 local-unavailable', async () => {

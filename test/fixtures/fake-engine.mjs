@@ -25,9 +25,15 @@ if (args[0] === '-batch') expression = args[1] ?? '';
 else if (args[0] === '--eval') expression = args[1] ?? '';
 else if (args.includes('--eval')) expression = args[args.indexOf('--eval') + 1] ?? '';
 
-const driver = /dsh_local_driver_[A-Za-z0-9]+\(\s*'([^']*)'\s*,\s*'([^']*)'\s*\)/.exec(expression);
-const artifactDir = driver ? driver[1] : '';
-const runDir = driver ? driver[2] : '';
+const driver = /dsh_local_driver_([A-Za-z0-9]+)\(\s*'([^']*)'\s*,\s*'([^']*)'\s*\)/.exec(expression);
+const artifactDir = driver ? driver[2] : '';
+const runDir = driver ? driver[3] : '';
+const driverPath = driver ? join(process.cwd(), `dsh_local_driver_${driver[1]}.m`) : '';
+const driverSource = driverPath && existsSync(driverPath) ? readFileSync(driverPath, 'utf8') : '';
+const snapshotPath = /load\('([^']+)'\)/.exec(driverSource)?.[1] ?? '';
+const snapshotSave = /dsh_local_save_workspace\('([^']+)'\s*,\s*'([^']+)'\)/.exec(driverSource);
+const nextSnapshotPath = snapshotSave?.[1] ?? '';
+const snapshotNotesPath = snapshotSave?.[2] ?? '';
 
 if (process.env.DSH_FAKE_PIDFILE) {
   writeFileSync(process.env.DSH_FAKE_PIDFILE, String(process.pid), 'utf8');
@@ -61,6 +67,9 @@ if (process.env.DSH_FAKE_WRITE_FILE) {
 }
 
 let output = process.env.DSH_FAKE_OUTPUT ?? 'ans = 42\n中文输出 ✓\n';
+if (process.env.DSH_FAKE_EXPECT_SNAPSHOT === '1' && snapshotPath && existsSync(snapshotPath)) {
+  output += `SNAPSHOT=${readFileSync(snapshotPath, 'utf8')}\n`;
+}
 if (process.env.DSH_FAKE_CHECK_FILE) {
   const target = join(runDir, process.env.DSH_FAKE_CHECK_FILE);
   output += existsSync(target) ? `CHECK=${readFileSync(target, 'utf8').trim()}\n` : 'CHECK=missing\n';
@@ -71,6 +80,14 @@ if (runDir) {
 
 if (process.env.DSH_FAKE_NO_LOG !== '1') {
   writeFileSync(join(artifactDir, 'output.log'), output, 'utf8');
+}
+
+if (process.env.DSH_FAKE_SNAPSHOT_CONTENT && nextSnapshotPath && snapshotNotesPath) {
+  writeFileSync(nextSnapshotPath, process.env.DSH_FAKE_SNAPSHOT_CONTENT, 'utf8');
+  writeFileSync(snapshotNotesPath, 'DSH_WORKSPACE_SAVED\n', 'utf8');
+} else if (process.env.DSH_FAKE_SNAPSHOT_NOTE && snapshotNotesPath) {
+  writeFileSync(snapshotNotesPath, `${process.env.DSH_FAKE_SNAPSHOT_NOTE}\nDSH_WORKSPACE_EMPTY\n`, 'utf8');
+  writeFileSync(nextSnapshotPath, 'EMPTY MAT SNAPSHOT', 'utf8');
 }
 
 const figureCount = Number(process.env.DSH_FAKE_FIGURES ?? '0');

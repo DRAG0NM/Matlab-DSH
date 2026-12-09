@@ -50,6 +50,7 @@ test('Config：默认值与文档一致', () => {
     localEngine: 'auto',
     localExecutable: '',
     cleanupTempScripts: true,
+    persistWorkspace: false,
     cdpPort: 9222,
     frame: 'matlab-1b',
     timeoutSeconds: 180,
@@ -155,10 +156,9 @@ test('sanitizeOutput：过滤 [dsh_run] 元数据并清理中英文 link 噪声'
 
 test('formatRunOutcome：有省略标记时提示已省略字符与完整输出回读方式', () => {
   const output = [
-    '[dsh_run] 已省略前面 1234 字符',
     'ans =',
     ' 3',
-    '[dsh_run] 完整输出已写入 demo.log（5321 字符）',
+    '[dsh_run] 完整输出已写入 demo.log（5321 字符，已省略前面 1234 字符）',
   ].join('\n');
   const text = formatRunOutcome({ kind: 'ok', output, logName: 'demo.log', fullChars: 5321 }, 1000);
   assert.match(text, /ans =\n 3/);

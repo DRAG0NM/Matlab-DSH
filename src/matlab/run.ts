@@ -40,6 +40,11 @@ import {
   openOnlineSession,
   waitForIdeReady,
   waitForUploadInput,
+  refreshOnlineIdeContext,
+  isInvalidExecutionContextError,
+  buildHashFromUrl,
+  readIdeUrl,
+  resolveConnection,
   type SessionConnection,
 } from './session.js';
 
@@ -64,6 +69,13 @@ export interface RunOptions {
   cleanupTempScripts?: boolean;
   /** 可选取消信号。 */
   signal?: AbortSignal;
+}
+
+/** Injectable session seams for deterministic online execution tests. */
+export interface RunRemoteDeps {
+  openSession?: typeof openOnlineSession;
+  readIdeUrl?: typeof readIdeUrl;
+  helperPath?: string;
 }
 
 /** 执行结果；CLI 负责把它翻译成 stdout / stderr / 退出码。 */
@@ -147,24 +159,24 @@ export function extractSentinelOutput(windowText: string, begin: string, end: st
 /**
  * 解析 dsh_run 写在窗口摘要里的日志信息。
  *
- * helper 固定输出 `[dsh_run] 完整输出已写入 <文件>（<N> 字符）`；
+ * helper 输出 `[dsh_run] 完整输出已写入 <文件>（<N> 字符[，已省略前面 <N> 字符]）`；
  * 窗口里只显示末尾若干行，N 大于窗口字数时说明输出被截断。
  */
 export function parseRunMarker(text: string): { logName: string | null; fullChars: number | null } {
-  const match = /\[dsh_run\]\s*完整输出已写入\s+(\S+)\s*（\s*(\d+)\s*字符）/.exec(text);
+  const match = /\[dsh_run\]\s*完整输出已写入\s+(\S+)\s*（\s*(\d+)\s*字符(?:，已省略前面\s*\d+\s*字符)?）/.exec(text);
   if (!match) return { logName: null, fullChars: null };
   return { logName: match[1], fullChars: Number(match[2]) };
 }
 
 /**
- * 解析 dsh_run 写在摘要第一行的显式省略标记。
+ * 解析 dsh_run 摘要中的显式省略标记。
  *
- * helper 只在**确实截取**时输出 `[dsh_run] 已省略前面 N 字符`（N 按 MATLAB
- * numel 计）；短输出没有这一行。这比"完整字符数 - 窗口文本长度"的启发式可靠，
+ * helper 只在**确实截取**时输出 `[dsh_run] ...已省略前面 N 字符`（N 按 MATLAB
+ * numel 计）；短输出没有该标记。这比"完整字符数 - 窗口文本长度"的启发式可靠，
  * 不会把正常短输出误报成截断。
  */
 export function parseOmittedChars(text: string): number | null {
-  const match = /\[dsh_run\]\s*已省略前面\s*(\d+)\s*字符/.exec(text);
+  const match = /\[dsh_run\][^\r\n]*已省略前面\s*(\d+)\s*字符/.exec(text);
   if (!match) return null;
   return Number(match[1]);
 }
@@ -185,14 +197,21 @@ export function looksLikeMissingUpload(output: string, scriptName: string): bool
 /** 构造「从任意目录找回上传文件并执行」的自愈命令。 */
 export function buildSearchRunCommand(scriptName: string, token: string, cleanupScript = false): string {
   const escaped = scriptName.replace(/'/g, "''");
-  return [
+  const command = [
     'clc',
     `f = [dir('**/${escaped}'); dir('/MATLAB Drive/**/${escaped}')]`,
     `if ~isempty(f), addpath(f(1).folder, '-begin'); end`,
-    `h = [dir('**/dsh_run.m'); dir('/MATLAB Drive/**/dsh_run.m')]`,
-    `if ~isempty(h), addpath(h(1).folder, '-begin'); end`,
-    `dsh_run('${escaped}', '${token}', '', ${cleanupScript ? 'true' : 'false'})`,
-  ].join('; ');
+    `dshv_script_path = '${escaped}'`,
+    `if ~isempty(f), dshv_script_path = fullfile(f(1).folder, '${escaped}'); end`,
+  ];
+  command.push(
+    ...helperVersionGate(
+      token,
+      `dsh_run(dshv_script_path, '${token}', dshv_orig_pwd, ${cleanupScript ? 'true' : 'false'})`,
+    ),
+    'clear dshv_script_path',
+  );
+  return command.join('; ');
 }
 
 /**
@@ -207,8 +226,19 @@ export function buildCodeRunCommand(
   options: { cwd?: string | null; cleanupScript?: boolean } = {},
 ): string {
   const escaped = scriptName.replace(/'/g, "''");
-  const cd = options.cwd ? `cd(${JSON.stringify(options.cwd)}); ` : '';
-  return `clc; ${cd}dsh_run('${escaped}', '${token}', '', ${options.cleanupScript === true ? 'true' : 'false'})`;
+  const command = ['clc'];
+  if (options.cwd) command.push(`cd(${JSON.stringify(options.cwd)})`);
+  command.push(
+    'dshv_run_dir = pwd',
+    `dshv_script_path = which('${escaped}')`,
+    `if isempty(dshv_script_path), dshv_script_info = dir('${escaped}'); if ~isempty(dshv_script_info), dshv_script_path = fullfile(dshv_script_info(1).folder, dshv_script_info(1).name); else, dshv_script_path = '${escaped}'; end, end`,
+    ...helperVersionGate(
+      token,
+      `dsh_run(dshv_script_path, '${token}', dshv_run_dir, ${options.cleanupScript === true ? 'true' : 'false'})`,
+    ),
+    'clear dshv_run_dir dshv_script_path dshv_script_info',
+  );
+  return command.join('; ');
 }
 
 /**
@@ -219,6 +249,7 @@ export function buildCodeRunCommand(
  * 命中时给出「刷新页面」这种真正能解决问题的提示。
  */
 export function looksLikeMissingHelper(output: string): boolean {
+  if (hasMissingRunHelperMarker(output)) return true;
   if (!output.includes('dsh_run')) return false;
   return /无法识别|未定义函数或变量|is not recognized|undefined function|is not defined/i.test(output);
 }
@@ -230,6 +261,183 @@ export function looksLikeMissingHelper(output: string): boolean {
  * 脚本，找不到就打印这个标记并补一个结束哨兵，避免驱动器干等超时。
  */
 export const UPLOAD_MISS_MARKER = 'DSH-UPLOAD-MISS';
+export const RUN_HELPER_VERSION = 'wave1-p1';
+export const RUN_HELPER_VERSION_MARKER = `% DSH_RUN_VERSION=${RUN_HELPER_VERSION}`;
+
+const runHelperCache = new Set<string>();
+
+function helperCacheKey(
+  connection: RunConnection,
+  session: Awaited<ReturnType<typeof openOnlineSession>>,
+  ideUrl: string | null,
+): string {
+  const resolved = resolveConnection(connection);
+  return [
+    resolved.port,
+    session.page.id ?? session.page.webSocketDebuggerUrl,
+    resolved.frame,
+    buildHashFromUrl(ideUrl) ?? ideUrl ?? '',
+    RUN_HELPER_VERSION,
+  ].join('|');
+}
+
+function helperVersionGate(token: string, invocation: string): string[] {
+  const escapedBegin = `['<<<DSH',':B:','${token}','>>>']`;
+  const escapedEnd = `['<<<DSH',':E:','${token}','>>>']`;
+  return [
+    "addpath('/MATLAB Drive', '-begin')",
+    'clear dsh_run',
+    "dshv_orig_pwd = pwd",
+    "dshv_run_path = '/MATLAB Drive/dsh_run.m'",
+    "dshv_run_ok = exist(dshv_run_path, 'file') == 2",
+    'if dshv_run_ok',
+    'try',
+    'dshv_run_s = fileread(dshv_run_path)',
+    `dshv_run_ok = ~isempty(strfind(dshv_run_s, '${RUN_HELPER_VERSION_MARKER}'))`,
+    'catch',
+    'dshv_run_ok = false',
+    'end',
+    'end',
+    'if dshv_run_ok',
+    'try',
+    "cd('/MATLAB Drive')",
+    invocation,
+    'cd(dshv_orig_pwd)',
+    'catch dshv_run_error',
+    'cd(dshv_orig_pwd)',
+    'rethrow(dshv_run_error)',
+    'end',
+    'else',
+    `fprintf('%s\\n', ${escapedBegin})`,
+    "fprintf('<<<DSH:HELPER:MISSING>>>\\n')",
+    `fprintf('%s\\n', ${escapedEnd})`,
+    'end',
+    'clear dshv_orig_pwd dshv_run_path dshv_run_ok dshv_run_s dshv_run_error',
+  ];
+}
+
+/** Install only the current helper version into the Drive root, independent of upload cwd. */
+export function buildInstallRunHelperCommand(token: string): string {
+  return [
+    'clc',
+    "dshv_root = '/MATLAB Drive/dsh_run.m'",
+    "dshv_r = [dir('/MATLAB Drive/dsh_run.m'); dir('dsh_run.m')]",
+    'dshv_h = dshv_r([])',
+    'for dshv_k = 1:numel(dshv_r)',
+    'dshv_p = fullfile(dshv_r(dshv_k).folder, dshv_r(dshv_k).name)',
+    `try, if isempty(dshv_h) && ~isempty(strfind(fileread(dshv_p), '${RUN_HELPER_VERSION_MARKER}')), dshv_h = [dshv_h; dshv_r(dshv_k)]; end, catch, end`,
+    'end',
+    'if isempty(dshv_h)',
+    "dshv_r = dir('/MATLAB Drive/**/dsh_run.m')",
+    'for dshv_k = 1:numel(dshv_r)',
+    'dshv_p = fullfile(dshv_r(dshv_k).folder, dshv_r(dshv_k).name)',
+    `try, if isempty(dshv_h) && ~isempty(strfind(fileread(dshv_p), '${RUN_HELPER_VERSION_MARKER}')), dshv_h = [dshv_h; dshv_r(dshv_k)]; end, catch, end`,
+    'end',
+    'end',
+    'if isempty(dshv_h)',
+    `fprintf('%s\\n', ['<<<DSH',':B:','${token}','>>>'])`,
+    "fprintf('<<<DSH:HELPER:MISSING>>>\\n')",
+    `fprintf('%s\\n', ['<<<DSH',':E:','${token}','>>>'])`,
+    'else',
+    '[~, dshv_i] = max([dshv_h.datenum])',
+    'dshv_source = fullfile(dshv_h(dshv_i).folder, dshv_h(dshv_i).name)',
+    "if ~strcmp(dshv_source, dshv_root), copyfile(dshv_source, dshv_root, 'f'); end",
+    "addpath('/MATLAB Drive', '-begin')",
+    'clear dsh_run',
+    "dshv_ready = exist(dshv_root, 'file') == 2",
+    'if dshv_ready',
+    'try',
+    'dshv_root_contents = fileread(dshv_root)',
+    `dshv_ready = ~isempty(strfind(dshv_root_contents, '${RUN_HELPER_VERSION_MARKER}'))`,
+    'catch',
+    'dshv_ready = false',
+    'end',
+    'end',
+    `fprintf('%s\\n', ['<<<DSH',':B:','${token}','>>>'])`,
+    "if dshv_ready, fprintf('<<<DSH:HELPER:READY>>>\\n'); else, fprintf('<<<DSH:HELPER:MISSING>>>\\n'); end",
+    `fprintf('%s\\n', ['<<<DSH',':E:','${token}','>>>'])`,
+    'end',
+    'clear dshv_root dshv_root_contents dshv_r dshv_h dshv_k dshv_p dshv_i dshv_source dshv_ready',
+  ].join('; ');
+}
+
+export function hasMissingRunHelperMarker(output: string): boolean {
+  return output.includes('<<<DSH:HELPER:MISSING>>>');
+}
+
+async function handleReplaceAll(
+  cdp: Cdp,
+  contextId: number,
+  signal?: AbortSignal,
+  refreshContext?: () => Promise<number>,
+): Promise<void> {
+  const readAndClick = (activeContextId: number): Promise<unknown> => cdp.eval(`(() => {
+    const btns = [...document.querySelectorAll('button,[role=button],.dijitButtonNode')]
+      .filter(e => e.getClientRects().length);
+    const hit = btns.find(e => /全部替换|Replace All/.test(e.innerText || ''));
+    if (!hit) return 'none';
+    hit.click();
+    return 'clicked';
+  })()`, activeContextId, { signal });
+  let replaced: unknown;
+  try {
+    replaced = await readAndClick(contextId);
+  } catch (error) {
+    throwIfAborted(signal);
+    if (!refreshContext || !isInvalidExecutionContextError(error)) throw error;
+    replaced = await readAndClick(await refreshContext());
+  }
+  if (replaced === 'clicked') await sleep(1200, signal);
+}
+
+async function uploadRunHelper(
+  cdp: Cdp,
+  helperPath: string,
+  getContextId: () => number,
+  refreshContext: () => Promise<number>,
+  signal?: AbortSignal,
+): Promise<void> {
+  let contextId = getContextId();
+  try {
+    await waitForUploadInput(cdp, contextId, 6000, signal);
+  } catch (error) {
+    throwIfAborted(signal);
+    if (!isInvalidExecutionContextError(error)) throw error;
+    contextId = await refreshContext();
+    await waitForUploadInput(cdp, contextId, 6000, signal);
+  }
+  await cdp.setFileInput(UPLOAD_INPUT, [helperPath], contextId, signal);
+  await sleep(1200, signal);
+  await handleReplaceAll(cdp, getContextId(), signal, refreshContext);
+}
+
+async function installRunHelper(
+  cdp: Cdp,
+  getContextId: () => number,
+  refreshContext: () => Promise<number>,
+  signal?: AbortSignal,
+): Promise<void> {
+  let contextId = getContextId();
+  try {
+    await focusCommandWindow(cdp, contextId, signal);
+  } catch (error) {
+    throwIfAborted(signal);
+    if (!isInvalidExecutionContextError(error)) throw error;
+    contextId = await refreshContext();
+    await focusCommandWindow(cdp, contextId, signal);
+  }
+  const token = randomToken();
+  await typeAndVerify(cdp, contextId, buildInstallRunHelperCommand(token), 2, signal, refreshContext);
+  await cdp.press('Enter', signal);
+  const installed = await waitForSentinels(cdp, getContextId(), token, 15_000, signal, refreshContext);
+  if (installed.status !== 'ok' || !installed.output.includes('<<<DSH:HELPER:READY>>>')) {
+    throw new MatlabError(
+      'upload-failed',
+      '上传的 dsh_run helper 没有安装到 MATLAB Drive 根目录，或版本校验失败。',
+      '确认 MATLAB Drive 根目录可写后刷新页面重试。',
+    );
+  }
+}
 
 /**
  * 构造「上传后按名运行」的命令：递归找最新副本、临时 cd 到脚本目录再运行。
@@ -242,7 +450,7 @@ export function buildUploadRunCommand(scriptName: string, token: string, cwd?: s
   const escaped = scriptName.replace(/'/g, "''");
   const endMark = `['<<<DSH',':E:','${token}','>>>']`;
   const runDir = cwd ? `'${cwd.replace(/'/g, "''")}'` : 'f(i).folder';
-  return [
+  const command = [
     'clc',
     `f = dir('**/${escaped}')`,
     `if isempty(f), f = dir('/MATLAB Drive/**/${escaped}'); end`,
@@ -252,9 +460,10 @@ export function buildUploadRunCommand(scriptName: string, token: string, cwd?: s
     'else',
     '[~, i] = max([f.datenum])',
     `addpath(f(i).folder, '-begin')`,
-    `dsh_run(fullfile(f(i).folder, '${escaped}'), '${token}', ${runDir})`,
+    ...helperVersionGate(token, `dsh_run(fullfile(f(i).folder, '${escaped}'), '${token}', ${runDir})`),
     'end',
-  ].join('; ');
+  ];
+  return command.join('; ');
 }
 
 /** 轮询命令行窗口，等结束哨兵出现（超时返回窗口末尾一段文本）。 */
@@ -264,13 +473,23 @@ export async function waitForSentinels(
   token: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  refreshContext?: () => Promise<number>,
 ): Promise<SentinelWaitResult> {
   const { begin, end } = sentinelMarks(token);
   const deadline = Date.now() + timeoutMs;
+  let activeContextId = ctxId;
   let last = '';
   while (Date.now() < deadline) {
     throwIfAborted(signal);
-    const text = await cdp.eval(READ_WINDOW, ctxId, { signal });
+    let text: unknown;
+    try {
+      text = await cdp.eval(READ_WINDOW, activeContextId, { signal });
+    } catch (error) {
+      throwIfAborted(signal);
+      if (!refreshContext || !isInvalidExecutionContextError(error)) throw error;
+      activeContextId = await refreshContext();
+      text = await cdp.eval(READ_WINDOW, activeContextId, { signal });
+    }
     if (typeof text === 'string') last = text;
     if (typeof text === 'string') {
       const output = extractSentinelOutput(text, begin, end);
@@ -367,14 +586,65 @@ export async function typeAndVerify(
   text: string,
   attempts = 2,
   signal?: AbortSignal,
+  refreshContext?: () => Promise<number>,
 ): Promise<void> {
-  for (let i = 0; i < attempts; i += 1) {
-    await ensureCleanCommandLine(cdp, ctxId, 3, signal);
-    await cdp.typeText(text, signal);
-    const value = String((await cdp.eval(READ_INPUT, ctxId, { signal })) ?? '');
-    if (value.includes(text)) return;
-    // 被截断或污染：清行后重试
+  let activeContextId = ctxId;
+  const readInput = async (): Promise<string> => {
+    try {
+      return String((await cdp.eval(READ_INPUT, activeContextId, { signal })) ?? '');
+    } catch (error) {
+      throwIfAborted(signal);
+      if (!refreshContext || !isInvalidExecutionContextError(error)) throw error;
+      activeContextId = await refreshContext();
+      return String((await cdp.eval(READ_INPUT, activeContextId, { signal })) ?? '');
+    }
+  };
+  const matchesInput = (raw: string): boolean => raw.replace(/[\r\n]+$/, '').endsWith(text);
+  const clearLine = async (): Promise<void> => {
     await cdp.press('Escape', signal);
+    try {
+      await ensureCleanCommandLine(cdp, activeContextId, 3, signal);
+    } catch (error) {
+      throwIfAborted(signal);
+      if (!refreshContext || !isInvalidExecutionContextError(error)) throw error;
+      activeContextId = await refreshContext();
+      await ensureCleanCommandLine(cdp, activeContextId, 3, signal);
+    }
+  };
+
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      await ensureCleanCommandLine(cdp, activeContextId, 3, signal);
+    } catch (error) {
+      throwIfAborted(signal);
+      if (!refreshContext || !isInvalidExecutionContextError(error)) throw error;
+      activeContextId = await refreshContext();
+      await ensureCleanCommandLine(cdp, activeContextId, 3, signal);
+    }
+    try {
+      await cdp.insertText(text, signal);
+      if (matchesInput(await readInput())) return;
+    } catch (error) {
+      throwIfAborted(signal);
+      if (isInvalidExecutionContextError(error) && refreshContext) {
+        activeContextId = await refreshContext();
+        if (matchesInput(await readInput())) return;
+      }
+    }
+
+    // A failed fast insertion may have written a prefix. Clear it before the keyboard fallback.
+    await clearLine();
+    try {
+      await cdp.typeText(text, signal);
+    } catch (error) {
+      throwIfAborted(signal);
+      await clearLine();
+      if (i + 1 >= attempts) throw error;
+      await sleep(300, signal);
+      continue;
+    }
+    if (matchesInput(await readInput())) return;
+    await clearLine();
     await sleep(300, signal);
   }
   throw new MatlabError(
@@ -392,6 +662,7 @@ export async function typeAndVerify(
 export async function runRemote(
   options: RunOptions,
   connection: RunConnection = {},
+  deps: RunRemoteDeps = {},
 ): Promise<RunOutcome> {
   const mode = options.mode;
   if (!mode || mode === 'help') throw new Error('runRemote: missing execution mode');
@@ -407,24 +678,40 @@ export async function runRemote(
     );
   }
 
-  const session = await openOnlineSession({ ...connection, signal });
+  const session = await (deps.openSession ?? openOnlineSession)({ ...connection, signal });
   const cdp = session.cdp;
+  let ctxId = 0;
+  const refreshContext = async (): Promise<number> => {
+    const refreshed = await refreshOnlineIdeContext(session, connection.frame, signal);
+    ctxId = refreshed.id;
+    await focusCommandWindow(cdp, refreshed.id, signal);
+    return refreshed.id;
+  };
+  const focusWithRefresh = async (): Promise<void> => {
+    if (ctxId === 0) throw new Error('IDE context is not available');
+    try {
+      await focusCommandWindow(cdp, ctxId, signal);
+    } catch (error) {
+      throwIfAborted(signal);
+      if (!isInvalidExecutionContextError(error)) throw error;
+      await refreshContext();
+    }
+  };
   let tempScriptPath: string | null = null;
   try {
     const ctx = await ensureIde(session, signal);
+    ctxId = ctx.id;
     await waitForIdeReady(session, 10_000, signal);
-
-    await focusCommandWindow(cdp, ctx.id, signal);
-    await ensureCleanCommandLine(cdp, ctx.id, 3, signal);
 
     // --raw：直接敲一段 ASCII 命令，不上传任何文件。
     // 用于复位状态（cd / 清理 / 诊断），因为上传目标依赖当前文件夹。
     if (mode === 'raw') {
       const token = randomToken();
       const cmd = buildRawCommand(token, value);
-      await typeAndVerify(cdp, ctx.id, cmd, 2, signal);
+      await focusWithRefresh();
+      await typeAndVerify(cdp, ctxId, cmd, 2, signal, refreshContext);
       await cdp.press('Enter', signal);
-      const res = await waitForSentinels(cdp, ctx.id, token, options.timeoutMs, signal);
+      const res = await waitForSentinels(cdp, ctxId, token, options.timeoutMs, signal, refreshContext);
       if (res.status !== 'ok') return { kind: 'raw-timeout', output: res.output };
       return { kind: 'raw-ok', output: res.output };
     }
@@ -433,10 +720,19 @@ export async function runRemote(
     // 再 run，脚本就被传到了旧文件夹，run 必然找不到。
     if (mode === 'cd') {
       const target = value.replace(/'/g, "''");
-      await typeAndVerify(cdp, ctx.id, `clc; cd('${target}'); fprintf('PWD=<%s>\\n', pwd)`, 2, signal);
+      await focusWithRefresh();
+      await typeAndVerify(cdp, ctxId, `clc; cd('${target}'); fprintf('PWD=<%s>\\n', pwd)`, 2, signal, refreshContext);
       await cdp.press('Enter', signal);
       await sleep(2500, signal);
-      const text = await cdp.eval(READ_WINDOW, ctx.id, { signal });
+      let text: unknown;
+      try {
+        text = await cdp.eval(READ_WINDOW, ctxId, { signal });
+      } catch (error) {
+        throwIfAborted(signal);
+        if (!isInvalidExecutionContextError(error)) throw error;
+        await refreshContext();
+        text = await cdp.eval(READ_WINDOW, ctxId, { signal });
+      }
       const m = /PWD=<([^>]*)>/.exec(String(text || ''));
       if (!m) {
         throw new MatlabError(
@@ -452,7 +748,7 @@ export async function runRemote(
     let scriptPath: string | null = null;
     let scriptName: string;
     if (mode === 'run') {
-      // 脚本已在 Drive 里，只补传 helper
+      // 脚本已在 Drive 里，只在版本门禁发现缺失时补传 helper。
       scriptName = value;
     } else if (mode === 'file') {
       const buf = await readFile(value);
@@ -466,50 +762,76 @@ export async function runRemote(
       scriptName = basename(tempScriptPath);
     }
 
-    // 2) 上传 helper（--run 模式只传 helper，目标脚本已在 Drive 里）
+    // 2) 先只上传业务脚本。helper 位于 Drive 根目录并带版本门禁，缺失时再补传。
     // helper 的绝对路径：源码在 src/matlab/run.ts、产物在 lib/matlab/run.js，
     // 两者相对仓库根都相差两级目录，所以同一个相对路径在两种布局下都成立。
-    const helperPath = fileURLToPath(new URL('../../matlab/dsh_run.m', import.meta.url));
+    const helperPath = deps.helperPath ?? fileURLToPath(new URL('../../matlab/dsh_run.m', import.meta.url));
     const uploadList = [
-      helperPath,
       ...(options.uploadFiles ?? []),
       ...(scriptPath ? [scriptPath] : []),
     ];
     const files = [...new Set(uploadList)];
-    await waitForUploadInput(cdp, ctx.id, 6000, signal);
-    await cdp.setFileInput(UPLOAD_INPUT, files, ctx.id, signal);
-    await sleep(2200, signal); // 等 Drive 落盘
+    if (files.length > 0) {
+      let uploadContextId = ctxId;
+      try {
+        await waitForUploadInput(cdp, uploadContextId, 6000, signal);
+      } catch (error) {
+        throwIfAborted(signal);
+        if (!isInvalidExecutionContextError(error)) throw error;
+        uploadContextId = await refreshContext();
+        await waitForUploadInput(cdp, uploadContextId, 6000, signal);
+      }
+      await cdp.setFileInput(UPLOAD_INPUT, files, uploadContextId, signal);
+      await sleep(1200, signal);
+      // 同名业务文件仍按现有逻辑处理「全部替换」弹窗。
+      await handleReplaceAll(cdp, ctxId, signal, refreshContext);
+    }
 
-    // 同名文件会让 MATLAB Online 弹「替换文件」确认框，把后续输入全部卡住。
-    const replaced = await cdp.eval(`(() => {
-      const btns = [...document.querySelectorAll('button,[role=button],.dijitButtonNode')]
-        .filter(e => e.getClientRects().length);
-      const hit = btns.find(e => /全部替换|Replace All/.test(e.innerText || ''));
-      if (!hit) return 'none';
-      hit.click();
-      return 'clicked';
-    })()`, ctx.id, { signal });
-    if (replaced === 'clicked') await sleep(1200, signal);
+    // 3) 提交短命令
+    const ideUrl = await (deps.readIdeUrl ?? readIdeUrl)(session, signal);
+    const helperKey = helperCacheKey(connection, session, ideUrl);
+    const helperWasCached = runHelperCache.has(helperKey);
+    const executeUploadedScript = async (): Promise<SentinelWaitResult> => {
+      const token = randomToken();
+      const command =
+        mode === 'file'
+          ? buildUploadRunCommand(scriptName, token, options.cwd)
+          : buildCodeRunCommand(scriptName, token, {
+              cwd: options.cwd,
+              cleanupScript: mode === 'code' && options.cleanupTempScripts !== false,
+            });
+      await focusWithRefresh();
+      await typeAndVerify(cdp, ctxId, command, 2, signal, refreshContext);
+      await cdp.press('Enter', signal);
+      return waitForSentinels(cdp, ctxId, token, options.timeoutMs, signal, refreshContext);
+    };
 
-    // 3) 重新聚焦（文件选择器可能抢焦点）并确认命令行干净
-    await focusCommandWindow(cdp, ctx.id, signal);
-    await ensureCleanCommandLine(cdp, ctx.id, 3, signal);
-
-    // 4) 提交短命令
-    const token = randomToken();
-    const command =
-      mode === 'file'
-        ? buildUploadRunCommand(scriptName, token, options.cwd)
-        : buildCodeRunCommand(scriptName, token, {
-            cwd: options.cwd,
-            cleanupScript: mode === 'code' && options.cleanupTempScripts !== false,
-          });
-    await typeAndVerify(cdp, ctx.id, command, 2, signal);
-    await cdp.press('Enter', signal);
+    // The command checks the fixed Drive-root path and source version every time.
+    // A process cache hit avoids helper transfer unless that gate detects stale state.
+    let result = await executeUploadedScript();
+    const helperWasMissing =
+      (result.status === 'ok' && hasMissingRunHelperMarker(result.output)) ||
+      (helperWasCached && result.status === 'timeout' && looksLikeMissingHelper(result.output));
+    if (helperWasMissing) {
+      runHelperCache.delete(helperKey);
+      await uploadRunHelper(cdp, helperPath, () => ctxId as number, refreshContext, signal);
+      await installRunHelper(cdp, () => ctxId as number, refreshContext, signal);
+      runHelperCache.add(helperKey);
+      result = await executeUploadedScript();
+    } else if (result.status === 'ok') {
+      runHelperCache.add(helperKey);
+    }
 
     // 5) 等哨兵
-    const result = await waitForSentinels(cdp, ctx.id, token, options.timeoutMs, signal);
     if (result.status === 'ok') {
+      if (hasMissingRunHelperMarker(result.output)) {
+        runHelperCache.delete(helperKey);
+        throw new MatlabError(
+          'upload-failed',
+          'MATLAB Drive 根目录中的 dsh_run helper 版本不匹配。',
+          '刷新 MATLAB Online 页面后重试，确保 helper 可以上传并替换到 Drive 根目录。',
+        );
+      }
       // 文件模式自带检索：找不到脚本时命令会打印标记 + 结束哨兵，直接给出可行动错误。
       if (mode === 'file' && result.output.includes(UPLOAD_MISS_MARKER)) {
         throw new MatlabError(
@@ -521,16 +843,17 @@ export async function runRemote(
       // 上传落点与 pwd 漂移时脚本会「未找到」：用检索方式自愈一次。
       if (mode !== 'file' && looksLikeMissingUpload(result.output, scriptName)) {
         const retryToken = randomToken();
-        await focusCommandWindow(cdp, ctx.id, signal);
+        await focusWithRefresh();
         await typeAndVerify(
           cdp,
-          ctx.id,
+          ctxId,
           buildSearchRunCommand(scriptName, retryToken, mode === 'code' && options.cleanupTempScripts !== false),
           2,
           signal,
+          refreshContext,
         );
         await cdp.press('Enter', signal);
-        const retried = await waitForSentinels(cdp, ctx.id, retryToken, options.timeoutMs, signal);
+        const retried = await waitForSentinels(cdp, ctxId, retryToken, options.timeoutMs, signal, refreshContext);
         if (retried.status === 'ok') {
           const marker = parseRunMarker(retried.output);
           return { kind: 'ok', output: retried.output, logName: marker.logName, fullChars: marker.fullChars };

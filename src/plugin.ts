@@ -57,6 +57,9 @@ export const Config = Schema.object({
   cleanupTempScripts: Schema.boolean()
     .default(true)
     .description('运行结束后清理插件生成的一次性脚本（dsh_code_*.m / dsh_readfile_*.m）；不删 .log，也绝不碰用户自己的 .m'),
+  persistWorkspace: Schema.boolean()
+    .default(false)
+    .description('local 后端在多次调用之间保存可序列化的 MATLAB / Octave 工作区变量'),
   cdpPort: Schema.number().default(9222).description('本机 Edge 的 Chrome DevTools Protocol 调试端口'),
   frame: Schema.string().default('matlab-1b').description('MATLAB Online IDE iframe 的 origin 子串，用于定位执行上下文'),
   timeoutSeconds: Schema.number().default(180).description('单次执行的默认超时时间（秒）'),
@@ -68,6 +71,7 @@ interface ToolConfig {
   localEngine?: LocalEngineOption
   localExecutable?: string
   cleanupTempScripts?: boolean
+  persistWorkspace?: boolean
   cdpPort?: number
   frame?: string
   timeoutSeconds?: number
@@ -250,6 +254,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
     localEngine: config.localEngine ?? 'auto',
     localExecutable: config.localExecutable ?? '',
     cleanupTempScripts: config.cleanupTempScripts ?? true,
+    persistWorkspace: config.persistWorkspace ?? false,
     cdpPort: config.cdpPort ?? 9222,
     frame: config.frame ?? 'matlab-1b',
     timeoutSeconds: config.timeoutSeconds ?? 180,
@@ -297,6 +302,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
               timeoutMs,
               signal: exec?.signal,
               engine: resolved.engine,
+              persistWorkspace: cfg.persistWorkspace,
             });
             outcome = localRunOutcome(result);
             notes = result.notes;
@@ -413,6 +419,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
               timeoutMs,
               signal: exec?.signal,
               engine: resolved.engine,
+              persistWorkspace: cfg.persistWorkspace,
             });
             outcome = localRunOutcome(result);
             notes = result.notes;

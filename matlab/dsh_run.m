@@ -1,7 +1,8 @@
 function dsh_run(fname, tok, runDir, cleanupScript)
+% DSH_RUN_VERSION=wave1-p1
 %DSH_RUN  在隔离工作区运行一个 .m 脚本，把完整输出写入日志文件。
-%   命令行窗口只保留约 900 字符的滚动区，长输出会把开始哨兵挤出去，
-%   所以完整输出必须落盘，窗口里只保证"结束哨兵"可见。
+%   命令行窗口的滚动区会随窗口大小变化，长输出可能把开始哨兵挤出去，
+%   所以完整输出必须落盘，窗口里通过尾部落盘提示和结束哨兵确认完成与截断。
 %
 %   fname         : 要运行的脚本（相对当前文件夹，或绝对路径）
 %   tok           : 本次运行的唯一标记
@@ -39,12 +40,8 @@ function dsh_run(fname, tok, runDir, cleanupScript)
         end
     end
 
-    % 窗口显示预算：.commandWindowView 滚动区实测约 883 字符（FINDINGS §8）。
-    % 正文预算按实际打印字符（含每行换行）计，保证整块约 690 以内：
-    % 开始哨兵 + 摘要正文（≤560，含换行）+ 落盘提示行 + 结束哨兵 + 提示符。
-    % 560/690 已按 883 窗口经验值实测定标：2026-12-08 在 MATLAB Online
-    % R2026b（构建 R427387d161、Edge 143）上，300 行短行与单行 1200 字符
-    % 两种截断场景里「已省略前面 N 字符」标记都可见，整块没有被窗口裁掉。
+    % 正文预算按实际打印字符（含每行换行）计。大窗口保留较多尾部正文，
+    % 小窗口即使裁掉摘要头部，紧邻结束哨兵的落盘提示仍包含省略字符数。
     bodyBudget = 560;
     % 单行折行宽度：命令行窗口有单行长度上限（FINDINGS §6.1），超长行先在
     % 约 200 字符处拆开，避免整块被截断。折行只影响窗口显示，.log 仍写原文。
@@ -77,17 +74,17 @@ function dsh_run(fname, tok, runDir, cleanupScript)
         end
 
         % 窗口里输出摘要：从末尾往前尽量多保留完整行 + 结束哨兵。
-        % 截取时省略标记放在摘要第一行，驱动器据此判断"这次确实被截断了"，
-        % 不再靠 fullChars 与窗口长度对比去猜（短输出会误报）。
+        % 截取时将省略标记合并进紧邻结束哨兵的落盘提示，确保小窗口仍可见。
         [shown, omitted] = dsh_windowSummary(out, bodyBudget, wrapWidth);
         fprintf('%s\n', beginMark);
-        if omitted > 0
-            fprintf('[dsh_run] 已省略前面 %d 字符\n', omitted);
-        end
         if ~isempty(shown)
             fprintf('%s\n', shown{:});
         end
-        fprintf(['[dsh_run] 完整输出已写入 ', logName, '（%d 字符）\n'], numel(out));
+        if omitted > 0
+            fprintf(['[dsh_run] 完整输出已写入 ', logName, '（%d 字符，已省略前面 %d 字符）\n'], numel(out), omitted);
+        else
+            fprintf(['[dsh_run] 完整输出已写入 ', logName, '（%d 字符）\n'], numel(out));
+        end
         % 摘要与落盘提示都打完之后再删一次性脚本；删除失败不影响结果（脚本可能被
         % 占用或已被用户移走），所以静默忽略。
         if ~isempty(scriptPath)

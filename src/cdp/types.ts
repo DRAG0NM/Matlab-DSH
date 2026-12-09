@@ -83,6 +83,7 @@ export interface ExecutionContextCreatedEvent {
 export interface CdpEventParams {
   'Page.fileChooserOpened': FileChooserOpenedEvent;
   'Runtime.executionContextCreated': ExecutionContextCreatedEvent;
+  'Runtime.executionContextsCleared': Record<string, never>;
 }
 
 export interface CdpError {

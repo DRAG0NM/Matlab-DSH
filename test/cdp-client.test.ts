@@ -29,6 +29,7 @@ class FakeWebSocket {
   readonly sent: string[] = [];
   /** Runtime.enable 自动回包；collectContexts 需要它先返回。 */
   autoEnable = true;
+  readonly autoRespond = new Set<string>(['Runtime.enable']);
 
   private readonly listeners = new Map<string, ListenerEntry[]>();
 
@@ -65,7 +66,7 @@ class FakeWebSocket {
     } catch {
       return;
     }
-    if (message.method === 'Runtime.enable' && typeof message.id === 'number') {
+    if (typeof message.method === 'string' && this.autoRespond.has(message.method) && typeof message.id === 'number') {
       const id = message.id;
       setTimeout(() => this.receive({ id, result: {} }), 0);
     }
@@ -166,6 +167,19 @@ test('AbortSignal：send 取消后立即 rejected', async (t) => {
   cdp.close();
 });
 
+test('insertText：单次发送 Input.insertText 并透传 AbortSignal', async (t) => {
+  installFakeWebSocket(t);
+  const cdp = await openCdp();
+  const ws = lastSocket();
+  ws.autoRespond.add('Input.insertText');
+  const controller = new AbortController();
+  await cdp.insertText('disp(1)', controller.signal);
+  const input = ws.sent.map((line) => JSON.parse(line) as { method: string; params: { text?: string } })
+    .find((message) => message.method === 'Input.insertText');
+  assert.deepEqual(input?.params, { text: 'disp(1)' });
+  cdp.close();
+});
+
 test('AbortSignal：waitForEvent 取消后 rejected 并移除 message 监听', async (t) => {
   installFakeWebSocket(t);
   const cdp = await openCdp();
@@ -237,5 +251,19 @@ test('collectContexts：已收集到目标上下文时立即返回', async (t) =
   const contexts = await cdp.collectContexts(5000, { ready: () => true });
   assert.equal(contexts.length, 1);
   assert.ok(Date.now() - started < 500, '已有上下文时不应等满 5s');
+  cdp.close();
+});
+
+test('Runtime.executionContextsCleared：清空失效的执行上下文缓存', async (t) => {
+  installFakeWebSocket(t);
+  const cdp = await openCdp();
+  const ws = lastSocket();
+  ws.receive({
+    method: 'Runtime.executionContextCreated',
+    params: { context: { id: 8, origin: 'https://matlab-1b.mathworks.com', auxData: { isDefault: true } } },
+  });
+  assert.equal(cdp.contexts.length, 1);
+  ws.receive({ method: 'Runtime.executionContextsCleared', params: {} });
+  assert.equal(cdp.contexts.length, 0);
   cdp.close();
 });

@@ -28,9 +28,11 @@ import {
   READ_WINDOW,
   waitForIdeReady,
   waitForUploadInput,
+  refreshOnlineIdeContext,
+  isInvalidExecutionContextError,
   type SessionConnection,
 } from './session.js';
-import { ensureCleanCommandLine, focusCommandWindow, typeAndVerify } from './run.js';
+import { focusCommandWindow, typeAndVerify } from './run.js';
 
 /** 回读参数。 */
 export interface ReadRemoteOptions {
@@ -79,11 +81,11 @@ export interface ParsedRead {
 const HELPER_TEMPLATE = fileURLToPath(new URL('../../matlab/dsh_readfile.m', import.meta.url));
 const DEFAULT_MAX_BYTES = 256 * 1024;
 const DEFAULT_TIMEOUT_MS = 180_000;
-const BLOCK_BYTES = 256;
+export const READ_BLOCK_BYTES = 480;
 const POLL_MS = 50;
 /** 每轮重读的块间隔（秒）：校验失败时放慢一点，降低漏块概率。 */
-const ATTEMPT_PAUSES = [0.18, 0.28, 0.4];
-const MAX_ATTEMPTS = ATTEMPT_PAUSES.length;
+export const READ_ATTEMPT_PAUSES = [0.08, 0.16, 0.30] as const;
+const MAX_ATTEMPTS = READ_ATTEMPT_PAUSES.length;
 
 const CHECKSUM_MOD = 2147483647;
 
@@ -227,15 +229,25 @@ async function openReadySession(connection: SessionConnection | undefined, signa
 async function uploadFile(
   session: Awaited<ReturnType<typeof openReadySession>>,
   localPath: string,
+  getContextId: () => number,
+  refreshContext: () => Promise<number>,
   signal?: AbortSignal,
 ): Promise<void> {
-  const ide = session.ide;
-  if (!ide) throw new MatlabError('needs-login', 'MATLAB Online IDE 未就绪。', '打开 MATLAB Online 后重试。');
+  let contextId = getContextId();
   // 冷启动时命令行结构已出现，但 #fileupload 还会晚几秒挂载：先等它就绪，
   // 避免上传直接报 "file input selector did not resolve"（与 run.ts 同一处理）。
-  await waitForUploadInput(session.cdp, ide.id, 6000, signal);
-  await session.cdp.setFileInput('#fileupload', [localPath], ide.id, signal);
-  await sleep(1800, signal);
+  try {
+    await waitForUploadInput(session.cdp, contextId, 6000, signal);
+  } catch (error) {
+    throwIfAborted(signal);
+    if (!isInvalidExecutionContextError(error)) throw error;
+    contextId = await refreshContext();
+    await waitForUploadInput(session.cdp, contextId, 6000, signal);
+  }
+  // File chooser interaction may already have taken effect when its CDP response is lost.
+  // Do not retry setFileInput after an execution-context failure.
+  await session.cdp.setFileInput('#fileupload', [localPath], contextId, signal);
+  await sleep(1200, signal);
 }
 
 /** 等待命令行窗口出现回读结束标记，边读边累积块。 */
@@ -243,18 +255,23 @@ async function collectRead(
   session: Awaited<ReturnType<typeof openReadySession>>,
   token: string,
   timeoutMs: number,
+  getContextId: () => number,
+  refreshContext: () => Promise<number>,
   signal?: AbortSignal,
 ): Promise<ParsedRead> {
-  const ide = session.ide;
-  if (!ide) throw new MatlabError('needs-login', 'MATLAB Online IDE 未就绪。', '打开 MATLAB Online 后重试。');
   const deadline = Date.now() + timeoutMs;
   const state: ParsedRead = { blocks: new Map(), total: null, checksum: null, error: null, done: false };
   while (Date.now() < deadline) {
     throwIfAborted(signal);
-    const text = await session.cdp.eval(READ_WINDOW, ide.id, { signal }).catch(() => {
+    let text: unknown;
+    try {
+      text = await session.cdp.eval(READ_WINDOW, getContextId(), { signal });
+    } catch (error) {
       throwIfAborted(signal);
-      return null;
-    });
+      if (!isInvalidExecutionContextError(error)) return state;
+      const contextId = await refreshContext();
+      text = await session.cdp.eval(READ_WINDOW, contextId, { signal });
+    }
     if (typeof text === 'string') parseReadWindow(text, token, state);
     if (state.done) return state;
     await sleep(POLL_MS, signal);
@@ -272,11 +289,18 @@ async function cleanupReadHelper(
   session: Awaited<ReturnType<typeof openReadySession>>,
   ctxId: number,
   helperName: string,
+  refreshContext: () => Promise<number>,
   signal?: AbortSignal,
 ): Promise<void> {
-  await focusCommandWindow(session.cdp, ctxId, signal);
-  await ensureCleanCommandLine(session.cdp, ctxId, 3, signal);
-  await typeAndVerify(session.cdp, ctxId, buildReadHelperCleanupCommand(helperName), 2, signal);
+  let contextId = ctxId;
+  try {
+    await focusCommandWindow(session.cdp, contextId, signal);
+  } catch (error) {
+    throwIfAborted(signal);
+    if (!isInvalidExecutionContextError(error)) throw error;
+    contextId = await refreshContext();
+  }
+  await typeAndVerify(session.cdp, contextId, buildReadHelperCleanupCommand(helperName), 2, signal, refreshContext);
   await session.cdp.press('Enter', signal);
   // 给命令行一点时间执行 delete，避免紧接着的下一次输入与它抢焦点。
   await sleep(250, signal);
@@ -301,8 +325,24 @@ export async function readRemoteFile(options: ReadRemoteOptions): Promise<ReadRe
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const session = await openReadySession(connection, signal);
-  const ide = session.ide;
-  if (!ide) throw new MatlabError('needs-login', 'MATLAB Online IDE 未就绪。', '打开 MATLAB Online 后重试。');
+  const initialContextId = session.ide?.id;
+  if (initialContextId === undefined) throw new MatlabError('needs-login', 'MATLAB Online IDE 未就绪。', '打开 MATLAB Online 后重试。');
+  let contextId = initialContextId;
+  const refreshContext = async (): Promise<number> => {
+    const refreshed = await refreshOnlineIdeContext(session, connection.frame, signal);
+    contextId = refreshed.id;
+    await focusCommandWindow(session.cdp, contextId, signal);
+    return contextId;
+  };
+  const focusWithRefresh = async (): Promise<void> => {
+    try {
+      await focusCommandWindow(session.cdp, contextId as number, signal);
+    } catch (error) {
+      throwIfAborted(signal);
+      if (!isInvalidExecutionContextError(error)) throw error;
+      await refreshContext();
+    }
+  };
   try {
     throwIfAborted(signal);
     const helperName = `dsh_readfile_${randomToken()}`;
@@ -310,7 +350,7 @@ export async function readRemoteFile(options: ReadRemoteOptions): Promise<ReadRe
     const helperPath = join(tmpdir(), `${helperName}.m`);
     await writeFile(helperPath, prepareReadHelper(template, helperName), 'utf8');
     try {
-      await uploadFile(session, helperPath, signal);
+      await uploadFile(session, helperPath, () => contextId as number, refreshContext, signal);
     } finally {
       await rm(helperPath, { force: true });
     }
@@ -322,15 +362,21 @@ export async function readRemoteFile(options: ReadRemoteOptions): Promise<ReadRe
       const token = randomToken();
       const command = buildReadCommand(helperName, options.remotePath, token, {
         maxBytes,
-        blockBytes: BLOCK_BYTES,
-        pauseSeconds: ATTEMPT_PAUSES[attempt - 1],
+        blockBytes: READ_BLOCK_BYTES,
+        pauseSeconds: READ_ATTEMPT_PAUSES[attempt - 1],
       });
-      await focusCommandWindow(session.cdp, ide.id, signal);
-      await ensureCleanCommandLine(session.cdp, ide.id, 3, signal);
-      await typeAndVerify(session.cdp, ide.id, command, 2, signal);
+      await focusWithRefresh();
+      await typeAndVerify(session.cdp, contextId, command, 2, signal, refreshContext);
       await session.cdp.press('Enter', signal);
 
-      const state = await collectRead(session, token, Math.max(10_000, deadline - Date.now()), signal);
+      const state = await collectRead(
+        session,
+        token,
+        Math.max(10_000, deadline - Date.now()),
+        () => contextId as number,
+        refreshContext,
+        signal,
+      );
       if (state.error) {
         throw new MatlabError(
           'read-failed',
@@ -347,12 +393,12 @@ export async function readRemoteFile(options: ReadRemoteOptions): Promise<ReadRe
         // 数据已完整落盘，才删本次 helper：重读路径需要 helper 还在，所以不能
         // 在 helper 自己结束时删。失败只影响清理，不影响回读结果。
         if (options.cleanupTempScripts !== false) {
-          await cleanupReadHelper(session, ide.id, helperName, signal).catch(() => {});
+          await cleanupReadHelper(session, contextId, helperName, refreshContext, signal).catch(() => {});
         }
         return { data, attempts: attempt, savedPath };
       }
       // 未收全：清屏后换新 token 重读（块间隔逐次放慢）。
-      await session.cdp.eval('clc', ide.id, { signal }).catch(() => {
+      await session.cdp.eval('clc', contextId, { signal }).catch(() => {
         throwIfAborted(signal);
         return null;
       });

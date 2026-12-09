@@ -130,6 +130,11 @@ export class Cdp {
         for (const listener of this.contextListeners) listener();
         return;
       }
+      if ('method' in msg && msg.method === 'Runtime.executionContextsCleared') {
+        this.contexts.length = 0;
+        for (const listener of this.contextListeners) listener();
+        return;
+      }
       if ('id' in msg && this.pending.has(msg.id)) {
         const pending = this.pending.get(msg.id);
         if (!pending) return;
@@ -241,6 +246,12 @@ export class Cdp {
       await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base, text: undefined, unmodifiedText: undefined }, { signal });
       await sleep(10, signal);
     }
+  }
+
+  /** Insert text into the currently focused element in one CDP operation. */
+  async insertText(text: string, signal?: AbortSignal): Promise<void> {
+    throwIfAborted(signal);
+    await this.send('Input.insertText', { text }, { signal });
   }
 
   async press(key: string, signal?: AbortSignal): Promise<void> {

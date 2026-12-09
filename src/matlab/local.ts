@@ -15,9 +15,10 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { closeSync, constants as fsConstants, openSync } from 'node:fs';
-import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, posix, resolve, win32 } from 'node:path';
 
 import { abortError, randomToken, throwIfAborted } from '../utils.js';
@@ -373,6 +374,10 @@ export interface LocalRunOptions {
   timeoutMs: number;
   signal?: AbortSignal;
   engine: LocalEngine;
+  /** Persist serializable variables between local runs. Defaults to false. */
+  persistWorkspace?: boolean;
+  /** Override the stable persistence directory for tests or isolated profiles. */
+  workspaceDir?: string;
 }
 
 /** 运行过程的外部依赖（测试注入假引擎时使用）。 */
@@ -384,6 +389,43 @@ export interface LocalRunDeps {
 }
 
 let lastLocalRun: LocalRunRecord | null = null;
+const workspaceLocks = new Map<string, Promise<void>>();
+
+async function withWorkspaceLock<T>(
+  key: string,
+  operation: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const previous = workspaceLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolvePromise) => {
+    release = resolvePromise;
+  });
+  workspaceLocks.set(key, current);
+  try {
+    throwIfAborted(signal);
+    if (signal) {
+      await new Promise<void>((resolvePromise, rejectPromise) => {
+        const onAbort = (): void => {
+          signal.removeEventListener('abort', onAbort);
+          rejectPromise(abortError(signal));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        void previous.then(() => {
+          signal.removeEventListener('abort', onAbort);
+          resolvePromise();
+        });
+      });
+    } else {
+      await previous;
+    }
+    throwIfAborted(signal);
+    return await operation();
+  } finally {
+    release();
+    if (workspaceLocks.get(key) === current) workspaceLocks.delete(key);
+  }
+}
 
 /** 读取上一次成功的本地运行（没有则为 null）。 */
 export function getLastLocalRun(): LocalRunRecord | null {
@@ -400,6 +442,12 @@ function matlabString(text: string): string {
   return `'${text.replace(/'/g, "''")}'`;
 }
 
+function defaultWorkspaceDir(engine: LocalEngine): string {
+  const executable = process.platform === 'win32' ? engine.executable.toLowerCase() : engine.executable;
+  const identity = createHash('sha256').update(executable).digest('hex').slice(0, 20);
+  return join(homedir(), '.dsh', 'matlab-online-dsh', 'workspaces', engine.kind, identity);
+}
+
 /**
  * 生成 driver 脚本（MATLAB / Octave 双兼容）。
  *
@@ -412,9 +460,19 @@ function matlabString(text: string): string {
  * run 的逻辑放在子函数 dsh_local_capture 里，driver 自己的 fid/路径变量在
  * 另一个函数帧，不会被清掉。
  */
-function buildDriverScript(functionName: string, scriptPath: string): string {
+interface WorkspaceSnapshotPaths {
+  snapshotPath: string;
+  nextSnapshotPath: string;
+  notesPath: string;
+}
+
+function buildDriverScript(
+  functionName: string,
+  scriptPath: string,
+  snapshotPaths?: WorkspaceSnapshotPaths,
+): string {
   const script = scriptPath.replace(/'/g, "''");
-  return [
+  const lines = [
     `function ${functionName}(artifactDir, runDir)`,
     "  outPath = fullfile(artifactDir, 'output.log');",
     '  fid = -1;',
@@ -481,17 +539,104 @@ function buildDriverScript(functionName: string, scriptPath: string): string {
     '    end',
     '  end',
     'end',
-    '',
-    'function text = dsh_local_capture()',
-    "  text = '';",
-    '  try',
-    `    text = evalc('run(''${script}'')');`,
-    '  catch err',
-    "    text = [text sprintf('\\n[mrun] MATLAB 错误: %s', err.message)];",
-    '  end',
-    'end',
-    '',
-  ].join('\n');
+  ];
+  if (snapshotPaths) {
+    lines.push(
+      '',
+      'function text = dsh_local_capture()',
+      '  persistent dshl_internal_text',
+      "  dshl_internal_text = '';",
+      `  dshl_internal_fid = fopen(${matlabString(snapshotPaths.notesPath)}, 'w');`,
+      '  if dshl_internal_fid > 0, fclose(dshl_internal_fid); end',
+      `  if exist(${matlabString(snapshotPaths.snapshotPath)}, 'file')`,
+      `    try, load(${matlabString(snapshotPaths.snapshotPath)}); catch dshl_internal_error, dsh_local_append_note(${matlabString(snapshotPaths.notesPath)}, ['工作区快照恢复失败：' dshl_internal_error.message]); end`,
+      '  end',
+      '  try',
+      `    dshl_internal_text = evalc('run(''${script}'')');`,
+      '  catch dshl_internal_error',
+      "    dshl_internal_text = [dshl_internal_text sprintf('\\n[mrun] MATLAB 错误: %s', dshl_internal_error.message)];",
+      '  end',
+      `  dsh_local_save_workspace(${matlabString(snapshotPaths.nextSnapshotPath)}, ${matlabString(snapshotPaths.notesPath)});`,
+      '  text = dshl_internal_text;',
+      'end',
+      '',
+      'function dsh_local_save_workspace(path, notePath)',
+      "  dshl_internal_vars = evalin('caller', 'whos');",
+      '  dshl_internal_saved = false;',
+      '  for dshl_internal_i = 1:numel(dshl_internal_vars)',
+      '    dshl_internal_name = dshl_internal_vars(dshl_internal_i).name;',
+      '    dshl_internal_class = lower(dshl_internal_vars(dshl_internal_i).class);',
+      "    if strncmp(dshl_internal_name, 'dshl_internal_', 14), continue; end",
+      '    dshl_internal_quote = char(39);',
+      '    dshl_internal_escapedPath = strrep(path, dshl_internal_quote, [dshl_internal_quote dshl_internal_quote]);',
+      "    dshl_internal_reason = '';",
+      "    if strcmp(dshl_internal_class, 'function_handle')",
+      "      dshl_internal_reason = '函数句柄';",
+      "    elseif ~isempty(strfind(dshl_internal_class, 'graphics')) || ~isempty(strfind(dshl_internal_class, 'java.')) || ~isempty(strfind(dshl_internal_class, 'com.')) || ~isempty(strfind(dshl_internal_class, 'activex'))",
+      "      dshl_internal_reason = ['不支持的对象类型 ' dshl_internal_class];",
+      '    else',
+      "      dshl_internal_plainClass = {'double','single','logical','char','string','sq_string','cell','struct','int8','uint8','int16','uint16','int32','uint32','int64','uint64'};",
+      '      if ~any(strcmp(dshl_internal_class, dshl_internal_plainClass))',
+      "        try, dshl_internal_isHandle = evalin('caller', ['isa(' dshl_internal_name ', ''handle'')']); catch, dshl_internal_isHandle = false; end",
+      "        if dshl_internal_isHandle, dshl_internal_reason = ['句柄对象 ' dshl_internal_class]; end",
+      `        try, if evalin('caller', ['any(ishandle(' dshl_internal_name '))']), dshl_internal_reason = '图形句柄'; end, catch, end`,
+      '      end',
+      '    end',
+      '    if ~isempty(dshl_internal_reason)',
+      "      dsh_local_append_note(notePath, [dshl_internal_name ' 已跳过：' dshl_internal_reason]);",
+      '      continue;',
+      '    end',
+      '    try',
+      "      if exist(path, 'file')",
+      "        dshl_internal_command = ['save(' dshl_internal_quote dshl_internal_escapedPath dshl_internal_quote ',' dshl_internal_quote dshl_internal_name dshl_internal_quote ',' dshl_internal_quote '-append' dshl_internal_quote ')'];",
+      '      else',
+      "        dshl_internal_command = ['save(' dshl_internal_quote dshl_internal_escapedPath dshl_internal_quote ',' dshl_internal_quote dshl_internal_name dshl_internal_quote ',' dshl_internal_quote '-v7' dshl_internal_quote ')'];",
+      '      end',
+      "      evalin('caller', dshl_internal_command);",
+      '      dshl_internal_saved = true;',
+      '    catch dshl_internal_error',
+      "      if ~dshl_internal_saved && exist(path, 'file'), delete(path); end",
+      "      dsh_local_append_note(notePath, [dshl_internal_name ' 已跳过：' dshl_internal_error.message]);",
+      '    end',
+      '  end',
+      '  if ~dshl_internal_saved',
+      "    if exist(path, 'file'), delete(path); end",
+      '    dsh_local_write_empty_snapshot(path);',
+      '  else',
+      '  end',
+      '  try',
+      "    whos('-file', path);",
+      '  catch dshl_internal_error',
+      "    dsh_local_append_note(notePath, ['快照校验失败：' dshl_internal_error.message]);",
+      '    rethrow(dshl_internal_error);',
+      '  end',
+      "  if dshl_internal_saved, dsh_local_append_note(notePath, 'DSH_WORKSPACE_SAVED'); else, dsh_local_append_note(notePath, 'DSH_WORKSPACE_EMPTY'); end",
+      'end',
+      '',
+      'function dsh_local_write_empty_snapshot(path)',
+      '  dshl_internal_empty = struct();',
+      "  save(path, '-struct', 'dshl_internal_empty', '-v7');",
+      'end',
+      '',
+      'function dsh_local_append_note(path, note)',
+      "  try, fid = fopen(path, 'a', 'n', 'UTF-8'); catch, fid = fopen(path, 'a'); end",
+      "  if fid > 0, fprintf(fid, '%s\\n', note); fclose(fid); end",
+      'end',
+    );
+  } else {
+    lines.push(
+      '',
+      'function text = dsh_local_capture()',
+      "  text = '';",
+      '  try',
+      `    text = evalc('run(''${script}'')');`,
+      '  catch err',
+      "    text = [text sprintf('\\n[mrun] MATLAB 错误: %s', err.message)];",
+      '  end',
+      'end',
+    );
+  }
+  return lines.join('\n');
 }
 
 /** 默认命令：MATLAB 用 -batch，Octave 用 --no-gui --silent --eval。 */
@@ -694,12 +839,32 @@ async function runLocalInternal(
 
   const workdir = await mkdtemp(join(tmpdir(), 'dsh-local-'));
   const artifactsDir = join(workdir, 'artifacts');
+  let nextSnapshotPath: string | null = null;
   try {
     const scriptPath = await prepareWorkspace(options, workdir, artifactsDir);
 
     const token = randomToken();
     const driverName = `dsh_local_driver_${token}`;
-    await writeFile(join(workdir, `${driverName}.m`), buildDriverScript(driverName, scriptPath), 'utf8');
+    let snapshotPaths: WorkspaceSnapshotPaths | undefined;
+    let snapshotPath: string | null = null;
+    let snapshotNotesPath: string | null = null;
+    if (options.persistWorkspace) {
+      const workspaceDir = options.workspaceDir ?? defaultWorkspaceDir(options.engine);
+      await mkdir(workspaceDir, { recursive: true });
+      snapshotPath = join(workspaceDir, 'workspace.mat');
+      nextSnapshotPath = join(workspaceDir, `workspace-${token}.next.mat`);
+      snapshotNotesPath = join(artifactsDir, 'workspace-notes.log');
+      snapshotPaths = {
+        snapshotPath,
+        nextSnapshotPath,
+        notesPath: snapshotNotesPath,
+      };
+    }
+    await writeFile(
+      join(workdir, `${driverName}.m`),
+      buildDriverScript(driverName, scriptPath, snapshotPaths),
+      'utf8',
+    );
 
     const runDir = options.cwd && options.cwd.length > 0 ? options.cwd : workdir;
     const batchExpr = [
@@ -823,6 +988,33 @@ async function runLocalInternal(
       notes.push(`本地引擎被信号 ${exit.signal} 结束。`);
     }
 
+    if (snapshotPath && nextSnapshotPath && snapshotNotesPath) {
+      const snapshotNotes = (await readTextOrEmpty(snapshotNotesPath))
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      const marker = snapshotNotes.find((line) => line === 'DSH_WORKSPACE_SAVED' || line === 'DSH_WORKSPACE_EMPTY');
+      notes.push(...snapshotNotes.filter((line) => line !== 'DSH_WORKSPACE_SAVED' && line !== 'DSH_WORKSPACE_EMPTY'));
+      if (exit.code === 0 && exit.signal === null && marker) {
+        try {
+          await stat(nextSnapshotPath);
+          await rename(nextSnapshotPath, snapshotPath);
+          nextSnapshotPath = null;
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          notes.push(`本次工作区快照没有替换成功，保留了上一次快照：${detail}`);
+        }
+      } else if (exit.code !== 0 || exit.signal !== null) {
+        notes.push('本次引擎没有正常退出，保留了上一次工作区快照。');
+      } else {
+        notes.push('本次工作区快照没有生成，保留了上一次快照。');
+      }
+      if (nextSnapshotPath) {
+        await rm(nextSnapshotPath, { force: true }).catch(() => {});
+        nextSnapshotPath = null;
+      }
+    }
+
     const figures = await readFigures(artifactsDir);
     const output = truncateLocalOutput(fullOutput);
     const result: LocalRunResult = {
@@ -850,6 +1042,7 @@ async function runLocalInternal(
     }
     return result;
   } catch (error) {
+    if (nextSnapshotPath) await rm(nextSnapshotPath, { force: true }).catch(() => {});
     await rm(workdir, { recursive: true, force: true }).catch(() => {});
     throw error;
   }
@@ -862,7 +1055,15 @@ async function runLocalInternal(
  * `upload-failed`（文件复制/重名）、`unknown`（引擎失败且没有输出）。
  */
 export async function runLocal(options: LocalRunOptions, deps: LocalRunDeps = {}): Promise<LocalRunResult> {
-  return runLocalInternal(options, deps, true);
+  if (!options.persistWorkspace) return runLocalInternal(options, deps, true);
+  const workspaceDir = resolve(options.workspaceDir ?? defaultWorkspaceDir(options.engine));
+  const snapshotPath = join(workspaceDir, 'workspace.mat');
+  const lockKey = process.platform === 'win32' ? snapshotPath.toLowerCase() : snapshotPath;
+  return withWorkspaceLock(
+    lockKey,
+    () => runLocalInternal({ ...options, workspaceDir }, deps, true),
+    options.signal,
+  );
 }
 
 /** 本地截图参数。 */

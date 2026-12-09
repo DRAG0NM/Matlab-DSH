@@ -154,6 +154,35 @@ export async function openOnlineSession(connection: SessionConnection = {}): Pro
   }
 }
 
+/** Recover from an iframe navigation that invalidated its execution context ID. */
+export async function refreshOnlineIdeContext(
+  session: OnlineSession,
+  frameMatch: string = DEFAULT_FRAME,
+  signal?: AbortSignal,
+): Promise<ExecutionContextDescription> {
+  throwIfAborted(signal);
+  session.cdp.contexts.length = 0;
+  const contexts = await session.cdp.collectContexts(2500, {
+    signal,
+    ready: (collected) => Boolean(
+      findMainContext(collected, session.page) && findContext([...collected], frameMatch),
+    ),
+  });
+  const refreshed: OnlineSession = {
+    ...session,
+    contexts,
+    main: findMainContext(contexts, session.page),
+    ide: findContext([...contexts], frameMatch),
+  };
+  return ensureIde(refreshed, signal);
+}
+
+/** Match CDP errors that specifically indicate the selected execution context expired. */
+export function isInvalidExecutionContextError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /cannot find context with specified id|execution context was destroyed|cannot find context|context.*not found/i.test(message);
+}
+
 /** 读取主页面事实；主上下文缺失时退回 `/json/list` 里的标题与 URL。 */
 export async function readPageFacts(session: OnlineSession, signal?: AbortSignal): Promise<PageFacts> {
   throwIfAborted(signal);
@@ -330,8 +359,9 @@ export async function waitForUploadInput(
     throwIfAborted(signal);
     const present = await cdp
       .eval(`!!document.querySelector(${JSON.stringify(UPLOAD_INPUT)})`, ctxId, { signal })
-      .catch(() => {
+      .catch((error: unknown) => {
         throwIfAborted(signal);
+        if (isInvalidExecutionContextError(error)) throw error;
         return false;
       });
     if (present === true) return;

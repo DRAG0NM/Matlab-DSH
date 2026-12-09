@@ -52,6 +52,7 @@ export {
   readIdeStructure,
   readIdeUrl,
   readPageFacts,
+  refreshOnlineIdeContext,
   resolveConnection,
   waitForIdeReady,
 } from './matlab/session.js';
@@ -88,6 +89,7 @@ export type {
   RunMode,
   RunOptions,
   RunOutcome,
+  RunRemoteDeps,
   SentinelWaitOk,
   SentinelWaitResult,
   SentinelWaitTimeout,
@@ -151,6 +153,8 @@ export {
   parseReadWindow,
   prepareReadHelper,
   readChecksum,
+  READ_ATTEMPT_PAUSES,
+  READ_BLOCK_BYTES,
   readRemoteFile,
   safeLocalName,
 } from './matlab/transfer.js';

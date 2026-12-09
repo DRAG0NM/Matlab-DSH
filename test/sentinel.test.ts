@@ -4,19 +4,53 @@ import test from 'node:test';
 import {
   UPLOAD_MISS_MARKER,
   buildCodeRunCommand,
+  buildInstallRunHelperCommand,
   buildRawCommand,
   buildSearchRunCommand,
   buildUploadRunCommand,
   extractSentinelOutput,
   looksLikeMissingHelper,
+  hasMissingRunHelperMarker,
   looksLikeMissingUpload,
   parseOmittedChars,
   parseRunMarker,
   sentinelMarks,
+  typeAndVerify,
 } from '../src/matlab/run.js';
+import type { Cdp } from '../src/cdp/client.js';
 
 const TOKEN = 'k3x9ab';
 const { begin, end } = sentinelMarks(TOKEN);
+
+function matlabCodeWithoutStringsAndComments(source: string): string {
+  let result = '';
+  for (let index = 0; index < source.length; index += 1) {
+    if (source[index] === '%') {
+      while (index < source.length && source[index] !== '\n' && source[index] !== '\r') index += 1;
+      result += '\n';
+      continue;
+    }
+    if (source[index] === "'") {
+      index += 1;
+      while (index < source.length) {
+        if (source[index] === "'" && source[index + 1] === "'") {
+          index += 2;
+          continue;
+        }
+        if (source[index] === "'") break;
+        index += 1;
+      }
+      result += ' ';
+      continue;
+    }
+    result += source[index];
+  }
+  return result;
+}
+
+function assertNoLeadingUnderscoreIdentifiers(source: string): void {
+  assert.doesNotMatch(matlabCodeWithoutStringsAndComments(source), /(?:^|[^A-Za-z0-9_])_[A-Za-z][A-Za-z0-9_]*/m);
+}
 
 test('sentinelMarks：开始/结束哨兵格式与 token 绑定', () => {
   assert.equal(begin, '<<<DSH:B:k3x9ab>>>');
@@ -89,6 +123,18 @@ test('parseRunMarker：解析 dsh_run 摘要里的日志名与完整输出字符
   assert.deepEqual(parseRunMarker(text), { logName: 'dsh_code_k3x9ab.log', fullChars: 5321 });
 });
 
+test('合并后的尾部落盘提示同时携带完整字符数和省略字符数', () => {
+  const marker = '[dsh_run] 完整输出已写入 demo.log（600 字符，已省略前面 41 字符）';
+  assert.deepEqual(parseRunMarker(marker), { logName: 'demo.log', fullChars: 600 });
+  assert.equal(parseOmittedChars(marker), 41);
+
+  const { begin: beginMark, end: endMark } = sentinelMarks('small-window');
+  const windowText = `${'x'.repeat(462 - marker.length - endMark.length)}${marker}${endMark}`;
+  const output = extractSentinelOutput(windowText, beginMark, endMark);
+  assert.ok(output?.includes(marker));
+  assert.equal(parseOmittedChars(output ?? ''), 41);
+});
+
 test('parseRunMarker：没有摘要行时返回 null（raw 模式不会产生它）', () => {
   assert.deepEqual(parseRunMarker('ans = 2'), { logName: null, fullChars: null });
 });
@@ -131,33 +177,72 @@ test('buildSearchRunCommand：检索脚本所在文件夹后按名调用 helper'
   assert.ok(command.includes("dir('**/dsh_code_abc.m')"), '先按 pwd 递归检索');
   assert.ok(command.includes("dir('/MATLAB Drive/**/dsh_code_abc.m')"), '再按 Drive 根检索兜底');
   assert.ok(command.includes("addpath(f(1).folder, '-begin')"));
-  assert.ok(command.includes("dir('**/dsh_run.m')"), 'helper 也要能找回');
-  assert.ok(command.includes("addpath(h(1).folder, '-begin')"));
+  assert.ok(command.includes("fullfile(f(1).folder, 'dsh_code_abc.m')"));
   assert.ok(
-    command.includes("dsh_run('dsh_code_abc.m', 'tok123', '', false)"),
+    command.includes("dsh_run(dshv_script_path, 'tok123', dshv_orig_pwd, false)"),
     '默认不清理（只有 code 模式显式开启）',
   );
+  assert.ok(command.includes('clear dshv_orig_pwd'), '运行后清理 helper 暂存的原目录');
 });
 
 test('buildSearchRunCommand：code 模式开启清理时把 true 传给 dsh_run', () => {
   const command = buildSearchRunCommand('dsh_code_abc.m', 'tok123', true);
-  assert.ok(command.includes("dsh_run('dsh_code_abc.m', 'tok123', '', true)"));
+  assert.ok(command.includes("dsh_run(dshv_script_path, 'tok123', dshv_orig_pwd, true)"));
+});
+
+test('run helper：pwd 旧副本遮蔽时仍按根路径校验、从根目录执行并恢复原目录', () => {
+  const command = buildCodeRunCommand('dsh_code_a.m', TOKEN, { cleanupScript: true });
+  assert.ok(command.includes("addpath('/MATLAB Drive', '-begin')"));
+  assert.ok(command.includes("dshv_run_path = '/MATLAB Drive/dsh_run.m'"));
+  assert.ok(command.includes("exist(dshv_run_path, 'file') == 2"));
+  assert.ok(command.includes('fileread(dshv_run_path)'));
+  assert.ok(command.includes('DSH_RUN_VERSION=wave1-p1'));
+  assert.ok(command.includes("cd('/MATLAB Drive')"));
+  assert.ok(command.includes(`dsh_run(dshv_script_path, '${TOKEN}', dshv_run_dir, true)`));
+  assert.ok(command.includes('cd(dshv_orig_pwd)'));
+  assert.ok(command.includes('catch dshv_run_error; cd(dshv_orig_pwd); rethrow(dshv_run_error)'));
+  assert.ok(!command.includes("which('dsh_run')"));
+  assert.ok(command.includes('<<<DSH:HELPER:MISSING>>>'));
+
+  const install = buildInstallRunHelperCommand(TOKEN);
+  assert.ok(install.includes("dir('/MATLAB Drive/dsh_run.m')"));
+  assert.ok(install.includes("dir('dsh_run.m')"));
+  assert.ok(install.includes("dshv_r = dir('/MATLAB Drive/**/dsh_run.m')"));
+  assert.ok(install.indexOf("dir('/MATLAB Drive/dsh_run.m')") < install.indexOf("dshv_r = dir('/MATLAB Drive/**/dsh_run.m')"));
+  assert.ok(install.indexOf('if isempty(dshv_h)') < install.indexOf("dshv_r = dir('/MATLAB Drive/**/dsh_run.m')"));
+  assert.equal(install.match(/DSH_RUN_VERSION=wave1-p1/g)?.length, 3, '直达路径、递归兜底和安装后都必须校验 helper 版本');
+  assert.ok(install.includes("copyfile(dshv_source, dshv_root, 'f')"));
+  assert.ok(install.includes("exist(dshv_root, 'file') == 2"));
+  assert.ok(install.includes('fileread(dshv_root)'));
+  assert.ok(!install.includes("which('dsh_run')"));
+  assert.ok(install.includes('<<<DSH:HELPER:READY>>>'));
+  assert.equal(hasMissingRunHelperMarker('<<<DSH:HELPER:MISSING>>>'), true);
+});
+
+test('生成的 Online MATLAB 命令不包含以下划线开头的标识符', () => {
+  const commands = [
+    buildCodeRunCommand('demo.m', TOKEN, { cleanupScript: true }),
+    buildSearchRunCommand('demo.m', TOKEN),
+    buildUploadRunCommand('demo.m', TOKEN),
+    buildInstallRunHelperCommand(TOKEN),
+  ];
+  for (const command of commands) assertNoLeadingUnderscoreIdentifiers(command);
 });
 
 test('buildCodeRunCommand：code 模式默认清理，file/run 由调用方传 false', () => {
   const cleanup = buildCodeRunCommand('dsh_code_abc.m', 'tok123', { cleanupScript: true });
-  assert.ok(cleanup.includes("dsh_run('dsh_code_abc.m', 'tok123', '', true)"));
-  assert.ok(!cleanup.includes('cd('), '没有 cwd 时不要插入 cd');
+  assert.ok(cleanup.includes("dsh_run(dshv_script_path, 'tok123', dshv_run_dir, true)"));
+  assert.ok(!cleanup.startsWith('clc; cd('), '没有 cwd 时保留用户当前工作目录');
 
   const keep = buildCodeRunCommand('demo.m', 'tok9', { cleanupScript: false });
-  assert.ok(keep.includes("dsh_run('demo.m', 'tok9', '', false)"));
+  assert.ok(keep.includes("dsh_run(dshv_script_path, 'tok9', dshv_run_dir, false)"));
 
   const withCwd = buildCodeRunCommand('dsh_code_abc.m', 'tok123', {
     cwd: "/MATLAB Drive/it's",
     cleanupScript: true,
   });
   assert.ok(withCwd.startsWith("clc; cd(\"/MATLAB Drive/it's\"); "));
-  assert.ok(withCwd.includes("dsh_run('dsh_code_abc.m', 'tok123', '', true)"));
+  assert.ok(withCwd.includes("dsh_run(dshv_script_path, 'tok123', dshv_run_dir, true)"));
 });
 
 test('looksLikeMissingHelper：识别 helper 未上传成功的报错', () => {
@@ -165,6 +250,68 @@ test('looksLikeMissingHelper：识别 helper 未上传成功的报错', () => {
   assert.equal(looksLikeMissingHelper("Undefined function 'dsh_run'"), true);
   assert.equal(looksLikeMissingHelper('ans = 2'), false);
   assert.equal(looksLikeMissingHelper("无法识别变量 'x'"), false, '必须提到 helper 名');
+});
+
+test('typeAndVerify：insertText 回读命中时跳过逐键输入', async () => {
+  let value = '>> ' + String.fromCharCode(10);
+  let typeCalls = 0;
+  let insertCalls = 0;
+  const fake = {
+    async insertText(text: string) { insertCalls += 1; value = `>> ${text}\n`; },
+    async typeText(text: string) { typeCalls += 1; value = `>> ${text}\n`; },
+    async eval() { return value; },
+    async press() { value = '>> ' + String.fromCharCode(10); },
+  } as unknown as Cdp;
+  await typeAndVerify(fake, 3, 'disp(1)', 2);
+  assert.equal(insertCalls, 1);
+  assert.equal(typeCalls, 0);
+});
+
+test('typeAndVerify：部分 insertText 校验失败先清行再回退 typeText', async () => {
+  let value = '>> ' + String.fromCharCode(10);
+  const order: string[] = [];
+  const fake = {
+    async insertText() { order.push('insert'); value = '>> disp(\n'; },
+    async typeText(text: string) { order.push('type'); value = `>> ${text}\n`; },
+    async eval() { return value; },
+    async press(key: string) { order.push(key); value = '>> ' + String.fromCharCode(10); },
+  } as unknown as Cdp;
+  await typeAndVerify(fake, 3, 'disp(1)', 1);
+  assert.deepEqual(order, ['insert', 'Escape', 'type']);
+  assert.equal(value, '>> disp(1)\n');
+});
+
+test('typeAndVerify：插入后上下文失效时刷新并回读，不重复输入', async () => {
+  let value = '>> ' + String.fromCharCode(10);
+  let typeCalls = 0;
+  let readCalls = 0;
+  const fake = {
+    async insertText(text: string) { value = `>> ${text}\n`; },
+    async typeText() { typeCalls += 1; },
+    async eval() {
+      readCalls += 1;
+      if (readCalls === 2) throw new Error('Cannot find context with specified id');
+      return value;
+    },
+    async press() {},
+  } as unknown as Cdp;
+  let refreshes = 0;
+  await typeAndVerify(fake, 3, 'disp(1)', 1, undefined, async () => { refreshes += 1; return 4; });
+  assert.equal(refreshes, 1);
+  assert.equal(typeCalls, 0);
+});
+
+test('typeAndVerify：取消的 insertText 不会触发 typeText 回退', async () => {
+  const controller = new AbortController();
+  let typeCalls = 0;
+  const fake = {
+    async insertText() { controller.abort(); throw new Error('aborted'); },
+    async typeText() { typeCalls += 1; },
+    async eval() { return '>> ' + String.fromCharCode(10); },
+    async press() {},
+  } as unknown as Cdp;
+  await assert.rejects(typeAndVerify(fake, 3, 'disp(1)', 1, controller.signal), (error: unknown) => (error as Error).name === 'AbortError');
+  assert.equal(typeCalls, 0);
 });
 
 test('buildUploadRunCommand：检索最新副本 → 临时 cd 到脚本目录运行', () => {

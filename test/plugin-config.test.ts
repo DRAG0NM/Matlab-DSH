@@ -71,7 +71,9 @@ test('Config：backends 默认值与可选枚举', () => {
   assert.equal(config.localEngine, 'auto');
   assert.equal(config.localExecutable, '');
   assert.equal(config.cleanupTempScripts, true, '一次性脚本清理默认开启');
+  assert.equal(config.persistWorkspace, false, 'local 工作区持久化默认关闭');
   assert.equal(Config({ cleanupTempScripts: false }).cleanupTempScripts, false);
+  assert.equal(Config({ persistWorkspace: true }).persistWorkspace, true);
   assert.equal(Config({ backend: 'local' }).backend, 'local');
   assert.equal(Config({ backend: 'online' }).backend, 'online');
   assert.equal(Config({ localEngine: 'octave' }).localEngine, 'octave');
@@ -120,6 +122,7 @@ test('matlab_run：local 后端走 runLocal，结果使用本地 logPath 提示'
   assert.equal(calls.length, 1);
   assert.equal(calls[0].mode, 'code');
   assert.equal(calls[0].engine, ENGINE);
+  assert.equal(calls[0].persistWorkspace, false);
   assert.match(text, /已写入本地文件 C:\\tmp\\dsh-local-x\\artifacts\\output\.log/);
   assert.match(text, /完整 20005 字符/);
   assert.match(text, /注意：本地引擎退出码 3/);
@@ -139,7 +142,7 @@ test('matlab_upload_and_run：local 后端跳过纯 ASCII 校验', async (t) => 
     calls.push(options);
     return result({ output: 'SUM=10', fullChars: 6 });
   }) as typeof realRunLocal;
-  const tools = registerTools({ backend: 'local' }, {
+  const tools = registerTools({ backend: 'local', persistWorkspace: true }, {
     resolveBackend: async (): Promise<ResolvedBackend> => ({ kind: 'local', engine: ENGINE }),
     runLocal: fakeRun,
   });
@@ -148,6 +151,7 @@ test('matlab_upload_and_run：local 后端跳过纯 ASCII 校验', async (t) => 
   assert.equal(calls[0].mode, 'file');
   assert.equal(calls[0].main, script);
   assert.deepEqual(calls[0].files, [data]);
+  assert.equal(calls[0].persistWorkspace, true);
 });
 
 test('matlab_screenshot：local 后端读上一次运行的图窗清单', async () => {

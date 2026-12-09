@@ -8,11 +8,18 @@ import {
   parseReadWindow,
   prepareReadHelper,
   readChecksum,
+  READ_ATTEMPT_PAUSES,
+  READ_BLOCK_BYTES,
   safeLocalName,
   type ParsedRead,
 } from '../src/matlab/transfer.js';
 
 const TOKEN = 'ab12cd';
+
+test('回读默认参数：480 字节块、失败后逐次放慢间隔', () => {
+  assert.equal(READ_BLOCK_BYTES, 480);
+  assert.deepEqual(READ_ATTEMPT_PAUSES, [0.08, 0.16, 0.30]);
+});
 
 /** 把本地字节按 helper 的协议渲染成命令行窗口文本（用于测试解析/校验）。 */
 function renderBlocks(data: Buffer, token = TOKEN, blockBytes = 256): string {
