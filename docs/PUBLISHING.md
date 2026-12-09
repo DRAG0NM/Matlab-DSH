@@ -32,13 +32,13 @@
   "title": { "en": "dsh-matlab", "zh": "MATLAB 执行能力" },
   "plugins": [
     {
-      "name": "dsh-matlab-online",
+      "name": "matlab-dsh",
       "title": { "en": "MATLAB Online", "zh": "MATLAB Online 执行器" },
       "description": { "en": "Run MATLAB in your own MATLAB Online session", "zh": "在你自己的 MATLAB Online 会话里执行 MATLAB" },
-      "icon": "icons/dsh-matlab-online.svg",
+      "icon": "icons/matlab-dsh.svg",
       "author": "Drag0nM",
-      "homepage": "https://github.com/DRAG0NM/dsh-matlab-online#readme",
-      "repository": { "url": "https://github.com/DRAG0NM/dsh-matlab-online" },
+      "homepage": "https://github.com/DRAG0NM/Matlab-DSH#readme",
+      "repository": { "url": "https://github.com/DRAG0NM/Matlab-DSH" },
       "versions": [
         {
           "version": "0.2.0",

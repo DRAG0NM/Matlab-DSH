@@ -57,7 +57,9 @@ jobs:
             "docs/DETAIL.zh.md",
             "docs/LOCAL-SETUP.md",
             "docs/preview.svg",
+            "docs/images/banner.svg",
             "README.md",
+            "README.zh-CN.md",
             "LICENSE",
           ];
           const missing = required.filter((p) => !have.has(p));

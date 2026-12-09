@@ -1,20 +1,27 @@
-# dsh-matlab-online
+<p align="center">
+  <img src="docs/images/banner.svg" alt="Matlab-DSH — Dual-backend MATLAB &amp; Octave automation for DeepSeek Harness" width="100%">
+</p>
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+<p align="center">
+  <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-> Drive **MATLAB Online** or a local **MATLAB / GNU Octave** engine directly from a DeepSeek Harness agent — execute scripts, check diagnostics, retain workspace state, capture high-resolution figures, and retrieve outputs in one workflow.
+<p align="center">
+  <img alt="DeepSeek Harness" src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5-0f766e?style=flat-square&labelColor=0f172a">
+  <img alt="Node.js" src="https://img.shields.io/badge/Node-%3E%3D22-0f766e?style=flat-square&labelColor=0f172a">
+  <img alt="Backends" src="https://img.shields.io/badge/Backends-Local%20%2B%20Online-1d4ed8?style=flat-square&labelColor=0f172a">
+  <img alt="License" src="https://img.shields.io/badge/License-MIT-0f766e?style=flat-square&labelColor=0f172a">
+</p>
 
-![Plugin preview](docs/preview.svg)
-
-**v1.0.0** · 7 tools · Local & Online backends · MIT
-
-`DSH >= 0.2.2-rc.5` · `Node >= 22` · `Backends Local + Online` · `License MIT`
+<p align="center">
+  Run scripts, inspect diagnostics, keep workspace state, capture high-DPI plots, and retrieve outputs from a DeepSeek Harness agent — on local <b>MATLAB / GNU Octave</b> or your signed-in <b>MATLAB Online</b> session.
+</p>
 
 ## Why this plugin
 
 Many students and researchers hold a **MATLAB Online** license on machines where installing a multi-gigabyte desktop MATLAB is impractical — shared lab PCs, thin laptops, or restricted accounts. MathWorks' official [MATLAB MCP Server](https://github.com/matlab/matlab-mcp-server) and [Agentic Toolkit](https://github.com/matlab/matlab-agentic-toolkit) only target local desktop installations (`shareMATLABSession()` requires a local process), and third-party bridges (`matlab-mcp-python`, `octave-mcp`, …) likewise require a local binary.
 
-`dsh-matlab-online` bridges both worlds from DeepSeek Harness:
+**Matlab-DSH** (`matlab-dsh`) bridges both worlds from DeepSeek Harness:
 
 - **Direct MATLAB Online execution**: runs inside your own signed-in browser session over Edge DevTools with **~5 ms** full-command injection (403-char command ~1.0 s end-to-end vs ~8.0 s per-character typing) and **~2.1–2.6 s** warm execution.
 - **Full artifact & figure loop**: **~75 ms** live canvas screenshots or **72–600 dpi** publication-grade PNG exports (`exportgraphics` at 300 dpi, ~1965×1575), **~4 KB/s** checksum-verified Drive readback, and transparent Unicode support for Chinese scripts, data files, and paths.
@@ -34,14 +41,14 @@ An independent MIT implementation — it never vendors MathWorks binaries, skill
 This repository ships a ready-to-host DSH plugin index (`site/index.json`). Once GitHub Pages is enabled on your fork or the upstream repository:
 
 1. In DSH, open **Plugins → Experimental Plugins → Custom Plugin Index**.
-2. Open **Discover → Add Index Source** and enter the published index URL (for upstream: `https://drag0nm.github.io/dsh-matlab-online/index.json`, see [docs/PUBLISHING.md](docs/PUBLISHING.md)).
-3. Install `dsh-matlab-online` from the catalog.
+2. Open **Discover → Add Index Source** and enter the published index URL (upstream target after Pages is enabled: `https://drag0nm.github.io/Matlab-DSH/index.json`, see [docs/PUBLISHING.md](docs/PUBLISHING.md)).
+3. Install `matlab-dsh` from the catalog.
 
 ### Option 2: Install from Git checkout (local bundle)
 
 ```powershell
-git clone https://github.com/DRAG0NM/dsh-matlab-online.git
-cd dsh-matlab-online
+git clone https://github.com/DRAG0NM/Matlab-DSH.git
+cd Matlab-DSH
 npm install
 npm run build
 ```
@@ -87,8 +94,8 @@ Example plugin config (`cordis.patch.yml` format):
 
 ```yaml
 - insert:
-    - id: matlab-online
-      name: dsh-matlab-online
+    - id: matlab
+      name: matlab-dsh
       config:
         backend: auto
         persistWorkspace: false

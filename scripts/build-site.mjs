@@ -84,7 +84,7 @@ function buildIndex() {
       en.meta.description && zh.meta.description
         ? { en: en.meta.description, zh: zh.meta.description }
         : { en: pkg.description },
-    icon: 'icons/dsh-matlab-online.svg',
+    icon: 'icons/matlab-dsh.svg',
     author: pkg.author,
     homepage: pkg.repository ? `${pkg.repository.url.replace(/\.git$/, '')}#readme` : undefined,
     repository: { url: pkg.repository?.url },
@@ -130,7 +130,7 @@ if (CHECK) {
 } else {
   const index = buildIndex()
   mkdirSync(join(SITE, 'icons'), { recursive: true })
-  copyFileSync(join(ROOT, 'icon.svg'), join(SITE, 'icons', 'dsh-matlab-online.svg'))
+  copyFileSync(join(ROOT, 'icon.svg'), join(SITE, 'icons', 'matlab-dsh.svg'))
   writeFileSync(join(SITE, 'index.json'), JSON.stringify(index, null, 2) + '\n', 'utf8')
   console.log(`site/index.json 已生成：${pkg.name}@${pkg.version}（commit ${index.plugins[0].versions[0].source.commit.slice(0, 7)}）`)
 }

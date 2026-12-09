@@ -1,20 +1,27 @@
-# dsh-matlab-online
+<p align="center">
+  <img src="docs/images/banner.svg" alt="Matlab-DSH —— 面向 DeepSeek Harness 的双后端 MATLAB 与 Octave 自动化" width="100%">
+</p>
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+<p align="center">
+  <b>简体中文</b> · <a href="README.md">English</a>
+</p>
 
-> 在 DeepSeek Harness 里直接驱动 **MATLAB Online** 或本机 **MATLAB / GNU Octave**：执行脚本、检查诊断、保留工作区、导出高清图窗、取回产物，一条链路完成。
+<p align="center">
+  <img alt="DeepSeek Harness" src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5-0f766e?style=flat-square&labelColor=0f172a">
+  <img alt="Node.js" src="https://img.shields.io/badge/Node-%3E%3D22-0f766e?style=flat-square&labelColor=0f172a">
+  <img alt="Backends" src="https://img.shields.io/badge/Backends-Local%20%2B%20Online-1d4ed8?style=flat-square&labelColor=0f172a">
+  <img alt="License" src="https://img.shields.io/badge/License-MIT-0f766e?style=flat-square&labelColor=0f172a">
+</p>
 
-![插件预览](docs/preview.svg)
-
-**v1.0.0** · 7 个工具 · Local 与 Online 双后端 · MIT
-
-`DSH >= 0.2.2-rc.5` · `Node >= 22` · `Backends Local + Online` · `License MIT`
+<p align="center">
+  在 DeepSeek Harness 里执行脚本、检查诊断、保留工作区、导出高分辨率图窗并取回产物 —— 本机 <b>MATLAB / GNU Octave</b> 与已登录的 <b>MATLAB Online</b> 会话都能用。
+</p>
 
 ## 为什么做这个插件
 
 很多学生和科研人员拿到的只是 **MATLAB Online** 许可，而所用机器装不了几个 GB 的桌面 MATLAB：共用机房、轻薄本、受限账号都很常见。MathWorks 官方的 [MATLAB MCP Server](https://github.com/matlab/matlab-mcp-server) 与 [Agentic Toolkit](https://github.com/matlab/matlab-agentic-toolkit) 只面向本地桌面安装（`shareMATLABSession()` 需要本机进程），第三方桥接（`matlab-mcp-python`、`octave-mcp` 等）同样依赖本地可执行文件。
 
-`dsh-matlab-online` 把这两条路都接进 DeepSeek Harness：
+**Matlab-DSH**（`matlab-dsh`）把这两条路都接进 DeepSeek Harness：
 
 - **直接执行 MATLAB Online**：在你已登录的浏览器会话里，通过 Edge DevTools 把整条命令一次注入（**约 5 ms**，403 字符命令端到端约 1.0 s，逐字符输入约 8.0 s），热运行 **约 2.1–2.6 s**。
 - **产物与图窗的完整链路**：**约 75 ms** 的实时 canvas 截图，或 **72–600 dpi** 的报告级 PNG（300 dpi 的 `exportgraphics`，约 1965×1575）；Drive 回读带校验和，**约 4 KB/s**；中文脚本、数据与路径透明可用。
@@ -34,14 +41,14 @@
 仓库自带一份可直接托管的 DSH 插件索引（`site/index.json`）。在 fork 或上游仓库开启 GitHub Pages 之后：
 
 1. 在 DSH 打开 **插件 → 实验性插件 → 自定义插件索引**。
-2. 打开 **发现 → 添加索引源**，填入已发布的索引地址（上游为 `https://drag0nm.github.io/dsh-matlab-online/index.json`，详见 [docs/PUBLISHING.md](docs/PUBLISHING.md)）。
-3. 从目录里安装 `dsh-matlab-online`。
+2. 打开 **发现 → 添加索引源**，填入已发布的索引地址（上游开启 Pages 后为 `https://drag0nm.github.io/Matlab-DSH/index.json`，详见 [docs/PUBLISHING.md](docs/PUBLISHING.md)）。
+3. 从目录里安装 `matlab-dsh`。
 
 ### 方式二：从 Git 克隆本地构建
 
 ```powershell
-git clone https://github.com/DRAG0NM/dsh-matlab-online.git
-cd dsh-matlab-online
+git clone https://github.com/DRAG0NM/Matlab-DSH.git
+cd Matlab-DSH
 npm install
 npm run build
 ```
@@ -87,8 +94,8 @@ npm run build
 
 ```yaml
 - insert:
-    - id: matlab-online
-      name: dsh-matlab-online
+    - id: matlab
+      name: matlab-dsh
       config:
         backend: auto
         persistWorkspace: false

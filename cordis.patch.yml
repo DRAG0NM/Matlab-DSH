@@ -1,6 +1,6 @@
 - insert:
-    - id: matlab-online
-      name: dsh-matlab-online
+    - id: matlab
+      name: matlab-dsh
       config:
         cdpPort: 9222
         frame: matlab-1b

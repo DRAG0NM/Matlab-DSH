@@ -27,7 +27,7 @@ try {
       format: 'png',
       clip: { x: 0, y: 0, width: 660, height: 320, scale: 1 },
     })
-    writeFileSync('D:/Stranger_things/dsh-matlab-online/.tmp-preview.png', Buffer.from(shot.data, 'base64'))
+    writeFileSync(join(ROOT, '.tmp-preview.png'), Buffer.from(shot.data, 'base64'))
     console.log('preview rendered -> .tmp-preview.png')
   } finally {
     cdp.close()

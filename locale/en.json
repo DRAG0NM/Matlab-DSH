@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "MATLAB Online / Local",
+    "title": "Matlab-DSH",
     "detail": "docs/DETAIL.md",
     "description": "Run MATLAB locally with MATLAB or GNU Octave, or in your own signed-in MATLAB Online session, with a configurable backend. Adds matlab_run (run code and return its output), matlab_upload_and_run (upload local scripts and data, then run one), matlab_check_code (static code diagnostics), matlab_workspace (list variable metadata), matlab_screenshot (capture figures as images), matlab_read_file (read an artifact back), and matlab_session_status (diagnose whether the session is usable). Optional workspace persistence keeps variables between runs. The plugin never reads credentials and never signs in for you: the local backend calls a local engine directly and needs no browser; the online backend connects only to a local Edge started with remote debugging and requires a signed-in browser session."
   }

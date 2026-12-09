@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "MATLAB Online / Local",
+    "title": "Matlab-DSH",
     "detail": "docs/DETAIL.zh.md",
     "description": "在本机 MATLAB / GNU Octave 或你自己已登录的 MATLAB Online 会话里运行 MATLAB，后端可按配置切换。提供七个工具：matlab_run（执行代码并取回输出）、matlab_upload_and_run（上传本地脚本与数据后运行）、matlab_check_code（静态代码诊断）、matlab_workspace（列出工作区变量元数据）、matlab_screenshot（把图窗截图回传）、matlab_read_file（把产物读回本地）、matlab_session_status（自检会话是否就绪）。可选工作区持久化支持跨轮保留变量。插件不读取任何凭据、不代替你登录：local 后端直接调用本机引擎，不需要浏览器；online 后端只连接本机开启了远程调试的 Edge，需要已登录的浏览器会话。"
   }
