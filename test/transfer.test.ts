@@ -54,12 +54,13 @@ test('buildReadCommand：按最新副本定位 helper，路径里的单引号被
   assert.ok(command.startsWith('clc; '));
   assert.ok(command.includes("dir('**/dsh_readfile_x.m')"));
   assert.ok(
-    command.includes("if isempty(r), r = dir('/MATLAB Drive/**/dsh_readfile_x.m'); end"),
+    command.includes("if isempty(dshv_rd_r), dshv_rd_r = dir('/MATLAB Drive/**/dsh_readfile_x.m'); end"),
     '当前目录子树找不到 helper 时按 Drive 根兜底检索',
   );
-  assert.ok(command.includes("max([r.datenum])"));
-  assert.ok(command.includes("addpath(r(i).folder, '-begin')"));
+  assert.ok(command.includes('[~, dshv_rd_i] = max([dshv_rd_r.datenum])'));
+  assert.ok(command.includes("dshv_rd_oldpath = addpath(dshv_rd_r(dshv_rd_i).folder, '-begin')"));
   assert.ok(command.includes("dsh_readfile_x('it''s/a.csv', 'tok1', 256, 0.18, 1024)"));
+  assert.match(command, /catch dshv_rd_error;.*; end; clear dshv_rd_r dshv_rd_i dshv_rd_oldpath dshv_rd_error$/);
 });
 
 test('buildReadCommand：Unicode 远程路径编码为纯 ASCII MATLAB 命令', () => {
@@ -80,14 +81,11 @@ test('safeLocalName：保留 Unicode 文件名的可读字符', () => {
 
 test('buildReadHelperCleanupCommand：按精确函数名删除本次 helper', () => {
   const command = buildReadHelperCleanupCommand('dsh_readfile_ab12cd');
-  assert.equal(command, "p = which('dsh_readfile_ab12cd'); if ~isempty(p), delete(p); end");
-  // which 找不到时什么都不做：清理是 best-effort，不能报错打断回读。
-  assert.ok(command.includes('if ~isempty(p)'));
-  // 函数名里的单引号要转义（正常不会出现，防御性覆盖）。
-  assert.equal(
-    buildReadHelperCleanupCommand("dsh_readfile_a'b"),
-    "p = which('dsh_readfile_a''b'); if ~isempty(p), delete(p); end",
-  );
+  assert.ok(command.includes("dshv_rd_p = which('dsh_readfile_ab12cd'); if ~isempty(dshv_rd_p), delete(dshv_rd_p); else"));
+  assert.ok(command.includes("dir('/MATLAB Drive/**/dsh_readfile_ab12cd.m')"));
+  assert.match(command, /catch; end; clear dshv_rd_p dshv_rd_r dshv_rd_i$/);
+  assert.doesNotMatch(command.replace(/'(?:[^']|'')*'/g, ''), /(?:^|[^A-Za-z0-9_])_[A-Za-z0-9_]*/);
+  assert.ok(buildReadHelperCleanupCommand("dsh_readfile_a'b").includes("which('dsh_readfile_a''b')"));
 });
 
 test('parseReadWindow：解析块、总数、校验和与结束标记', () => {

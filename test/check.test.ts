@@ -113,6 +113,26 @@ test('Online 检查与工作区命令保持单行', () => {
   assert.match(buildOnlineUploadedCheckCommand('dsh_check_ab123.m', 'tok123'), /dshv_ok = false/);
 });
 
+test('Online 检查与工作区命令写入结果文件时保留 base 中的 ans', () => {
+  const cases = [
+    [buildOnlineCheckCommand('/MATLAB Drive/script.m', 'tok123'), 'dshv'],
+    [buildOnlineUploadedCheckCommand('dsh_check_ab123.m', 'tok123'), 'dshv'],
+    [buildOnlineWorkspaceCommand('tok123'), 'dshv_workspace_tok123'],
+  ] as const;
+  for (const [command, prefix] of cases) {
+    const code = stripStringsAndComments(command);
+    const calls = [...code.matchAll(/(?:\b([A-Za-z]\w*)\s*=\s*)?\b(fwrite|fclose)\s*\(/g)];
+    assert.deepEqual(calls.map(([, variable, fn]) => [variable, fn]), [
+      [`${prefix}_written`, 'fwrite'],
+      [`${prefix}_closed`, 'fclose'],
+    ]);
+    const cleared = [...code.matchAll(/\bclear\s+([^;]+)/g)].flatMap(([, names]) => names.trim().split(/\s+/));
+    assert.ok(cleared.includes(`${prefix}_written`));
+    assert.ok(cleared.includes(`${prefix}_closed`));
+    assert.ok(!cleared.includes('ans'));
+  }
+});
+
 test('Online check_code Unicode 路径表达式保持纯 ASCII 单行且标识符合法', () => {
   const command = buildOnlineCheckCommand('/MATLAB Drive/实验😀/检查.m', 'tok123');
   assert.match(command, /^[\x20-\x7e]+$/);

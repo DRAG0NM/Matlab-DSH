@@ -46,7 +46,7 @@ export interface ReadRemoteOptions {
   maxBytes?: number;
   /**
    * 回读成功后清理本次上传的一次性 helper（`dsh_readfile_<tok>.m`）。
-   * 缺省视为 true；只在**确认数据完整**之后才删，避免重读时找不到 helper。
+   * 缺省视为 true；在本次回读结束后清理，所有重试共用同一个 helper。
    * `.log` 与用户文件永远不动。
    */
   cleanupTempScripts?: boolean;
@@ -112,26 +112,40 @@ export function buildReadCommand(
 ): string {
   return [
     'clc',
-    `r = dir('**/${functionName}.m')`,
+    'try',
+    `dshv_rd_r = dir('**/${functionName}.m')`,
     // 上传落点跟随 Files 面板目录，可能与 pwd 漂移（FINDINGS §12）：
     // 当前目录子树找不到时再按 Drive 根检索一次，之后仍取最新副本。
-    `if isempty(r), r = dir('/MATLAB Drive/**/${functionName}.m'); end`,
-    `[~, i] = max([r.datenum])`,
-    `addpath(r(i).folder, '-begin')`,
+    `if isempty(dshv_rd_r), dshv_rd_r = dir('/MATLAB Drive/**/${functionName}.m'); end`,
+    `[~, dshv_rd_i] = max([dshv_rd_r.datenum])`,
+    `dshv_rd_oldpath = addpath(dshv_rd_r(dshv_rd_i).folder, '-begin')`,
     `${functionName}(${toMatlabCharExpr(remotePath)}, '${token}', ${options.blockBytes}, ${options.pauseSeconds}, ${options.maxBytes})`,
+    'catch dshv_rd_error',
+    `fprintf('[DSH:RD:%s:error]%s\\n', '${token}', dshv_rd_error.message)`,
+    'end',
+    'clear dshv_rd_r dshv_rd_i dshv_rd_oldpath dshv_rd_error',
   ].join('; ');
 }
 
 /**
  * 构造「删除本次一次性 helper」的命令。
  *
- * 用 `which` 找绝对路径：上一条读取命令刚做过 `addpath(r(i).folder, '-begin')`，
- * 同一会话里 which 能稳定命中，不需要再递归 dir 一遍。找不到就什么都不做
- * （清理是 best-effort，不影响已回读的数据）。
+ * 优先用 which 找已加载的 helper。上传后尚未执行读取命令时按精确文件名查找。
  */
 export function buildReadHelperCleanupCommand(functionName: string): string {
   const escaped = functionName.replace(/'/g, "''");
-  return `p = which('${escaped}'); if ~isempty(p), delete(p); end`;
+  return [
+    'try',
+    `dshv_rd_p = which('${escaped}')`,
+    `if ~isempty(dshv_rd_p), delete(dshv_rd_p); else`,
+    `dshv_rd_r = dir('**/${escaped}.m')`,
+    `if isempty(dshv_rd_r), dshv_rd_r = dir('/MATLAB Drive/**/${escaped}.m'); end`,
+    'for dshv_rd_i = 1:numel(dshv_rd_r), if ~dshv_rd_r(dshv_rd_i).isdir, delete(fullfile(dshv_rd_r(dshv_rd_i).folder, dshv_rd_r(dshv_rd_i).name)); end; end',
+    'end',
+    'catch',
+    'end',
+    'clear dshv_rd_p dshv_rd_r dshv_rd_i',
+  ].join('; ');
 }
 
 /** 解析一行命令行输出，累积到 ParsedRead（纯函数，便于单测）。 */
@@ -246,7 +260,6 @@ async function uploadFile(
   // File chooser interaction may already have taken effect when its CDP response is lost.
   // Do not retry setFileInput after an execution-context failure.
   await session.cdp.setFileInput('#fileupload', [localPath], contextId, signal);
-  await sleep(1200, signal);
 }
 
 /** 等待命令行窗口出现回读结束标记，边读边累积块。 */
@@ -279,7 +292,7 @@ async function collectRead(
 }
 
 /**
- * 回读成功后删除本次上传的一次性 helper。
+ * 回读结束后删除本次上传的一次性 helper。
  *
  * 只按 helper 的精确函数名删除（文件名带唯一 token），不碰用户文件与 .log；
  * 命令失败或 helper 已被移走都不影响已经回读的数据。
@@ -345,6 +358,7 @@ export async function readRemoteFile(
       await refreshContext();
     }
   };
+  let uploadedHelper: string | undefined;
   try {
     throwIfAborted(signal);
     const helperName = `dsh_readfile_${randomToken()}`;
@@ -352,7 +366,9 @@ export async function readRemoteFile(
     const helperPath = join(tmpdir(), `${helperName}.m`);
     await writeFile(helperPath, prepareReadHelper(template, helperName), 'utf8');
     try {
-      await uploadFile(session, helperPath, () => contextId as number, refreshContext, signal);
+      await uploadFile(session, helperPath, () => contextId, refreshContext, signal);
+      uploadedHelper = helperName;
+      await sleep(1200, signal);
     } finally {
       await rm(helperPath, { force: true });
     }
@@ -392,11 +408,6 @@ export async function readRemoteFile(
         await mkdir(dir, { recursive: true });
         const savedPath = join(dir, safeLocalName(options.remotePath));
         await writeFile(savedPath, data);
-        // 数据已完整落盘，才删本次 helper：重读路径需要 helper 还在，所以不能
-        // 在 helper 自己结束时删。失败只影响清理，不影响回读结果。
-        if (options.cleanupTempScripts !== false) {
-          await cleanupReadHelper(session, contextId, helperName, refreshContext, signal).catch(() => {});
-        }
         return { data, attempts: attempt, savedPath };
       }
       // 未收全：清屏后换新 token 重读（块间隔逐次放慢）。
@@ -412,6 +423,9 @@ export async function readRemoteFile(
       '页面可能被后台节流导致漏块；保持 Edge 窗口可见、或把文件拆小后重试。',
     );
   } finally {
+    if (uploadedHelper && options.cleanupTempScripts !== false && !signal?.aborted) {
+      await cleanupReadHelper(session, contextId, uploadedHelper, refreshContext, signal).catch(() => {});
+    }
     session.cdp.close();
   }
 }

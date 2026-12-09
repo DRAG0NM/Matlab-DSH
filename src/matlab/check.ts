@@ -99,11 +99,11 @@ function matlabCheckScript(
       ? [
           'dshv_json = jsonencode(dshv_result);',
           `dshv_result_fid = fopen(${matlabString(resultFile)}, 'w', 'n', 'UTF-8');`,
-          "if dshv_result_fid > 0, fwrite(dshv_result_fid, unicode2native(dshv_json, 'UTF-8'), 'uint8'); fclose(dshv_result_fid); fprintf('" + CHECK_FILE_MARKER + resultFile + "\\n'); else, fprintf('<<<DSH:CHECK:FILE_ERROR>>>\\n'); end",
+          "if dshv_result_fid > 0, dshv_written = fwrite(dshv_result_fid, unicode2native(dshv_json, 'UTF-8'), 'uint8'); dshv_closed = fclose(dshv_result_fid); fprintf('" + CHECK_FILE_MARKER + resultFile + "\\n'); else, fprintf('<<<DSH:CHECK:FILE_ERROR>>>\\n'); end",
         ]
       : ["fprintf('" + CHECK_RESULT_BEGIN + "\\n%s\\n" + CHECK_RESULT_END + "\\n', jsonencode(dshv_result));"]),
     ...(uploadedName ? ["if exist(dshv_target, 'file'), delete(dshv_target); end"] : []),
-    'clear dshv_target dshv_matches dshv_match_index dshv_issues dshv_notes dshv_ok dshv_raw dshv_i dshv_fields dshv_line dshv_column dshv_id dshv_severity dshv_message dshv_value dshv_error dshv_summary dshv_result dshv_json dshv_result_fid',
+    'clear dshv_target dshv_matches dshv_match_index dshv_issues dshv_notes dshv_ok dshv_raw dshv_i dshv_fields dshv_line dshv_column dshv_id dshv_severity dshv_message dshv_value dshv_error dshv_summary dshv_result dshv_json dshv_result_fid' + (resultFile ? ' dshv_written dshv_closed' : ''),
   ];
   return separator === '\n' ? lines.join(separator) : lines.map((line) => line.trim().replace(/;$/, '')).join(separator);
 }
@@ -182,6 +182,8 @@ export function buildOnlineWorkspaceCommand(token: string): string {
   const payload = `${vars}_payload`;
   const json = `${vars}_json`;
   const fid = `${vars}_fid`;
+  const written = `${vars}_written`;
+  const closed = `${vars}_closed`;
   const fileName = `dsh_workspace_${suffix}.json`;
   return [
     `${list} = whos`,
@@ -192,8 +194,8 @@ export function buildOnlineWorkspaceCommand(token: string): string {
     `${payload} = struct('count', numel(${row}), 'totalBytes', sum([${list}.bytes]), 'variables', ${row}, 'backend', 'online', 'notes', {{}})`,
     `${json} = jsonencode(${payload})`,
     `${fid} = fopen('${fileName}', 'w', 'n', 'UTF-8')`,
-    `if ${fid} > 0, fwrite(${fid}, ${json}, 'char'); fclose(${fid}); fprintf('${WORKSPACE_FILE_MARKER}${fileName}\\n'); else, fprintf('<<<DSH:WORKSPACE:FILE_ERROR>>>\\n'); end`,
-    `clear ${list} ${row} ${i} ${payload} ${json} ${fid}`,
+    `if ${fid} > 0, ${written} = fwrite(${fid}, ${json}, 'char'); ${closed} = fclose(${fid}); fprintf('${WORKSPACE_FILE_MARKER}${fileName}\\n'); else, fprintf('<<<DSH:WORKSPACE:FILE_ERROR>>>\\n'); end`,
+    `clear ${list} ${row} ${i} ${payload} ${json} ${fid} ${written} ${closed}`,
   ].join('; ');
 }
 

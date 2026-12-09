@@ -160,6 +160,7 @@ export function buildHighResExportCommand(token: string, figure?: number | null,
   const order = `dshv_order_${token}`;
   const index = `dshv_index_${token}`;
   const png = `dshv_png_${token}`;
+  const stagePng = `dshv_stage_png_${token}`;
   const failed = `dshv_export_failed_${token}`;
   const selection = figure === undefined || figure === null
     ? `1:min(numel(${figures}), ${limit})`
@@ -173,17 +174,21 @@ export function buildHighResExportCommand(token: string, figure?: number | null,
     `${targets} = ${figures}(${selection})`,
     `${failed} = false`,
     `for ${index} = 1:numel(${targets})`,
+    `${stagePng} = fullfile('/MATLAB Drive', ['dsh_highres_stage_${token}_' num2str(${index}) '.png'])`,
     `${png} = fullfile('/MATLAB Drive', ['dsh_highres_${token}_' num2str(${index}) '.png'])`,
     'try',
-    `exportgraphics(${targets}(${index}), ${png}, 'Resolution', ${safeDpi}, 'BackgroundColor', 'white')`,
+    `exportgraphics(${targets}(${index}), ${stagePng}, 'Resolution', ${safeDpi}, 'BackgroundColor', 'white')`,
     'catch',
-    `try, print(${targets}(${index}), ${png}, '-dpng', sprintf('-r%d', ${safeDpi})); catch, ${failed} = true; end`,
+    `try, print(${targets}(${index}), ${stagePng}, '-dpng', sprintf('-r%d', ${safeDpi})); catch, ${failed} = true; end`,
     'end',
+    // A fresh Drive copy can be read by fopen even when the export itself reads as empty.
+    `if ~${failed}, try, ${failed} = ~copyfile(${stagePng}, ${png}, 'f'); catch, ${failed} = true; end; end`,
+    `try, if isfile(${stagePng}), delete(${stagePng}); end; catch, end`,
     `if ${failed} || ~isfile(${png}), ${failed} = true; break; end`,
     'end',
     `if ${failed}, fprintf('<<<DSH:HIGHRES:EXPORT_FAILED>>>\\n'); else, fprintf('<<<DSH:HIGHRES:%d:%d>>>\\n', numel(${figures}), numel(${targets})); end`,
     'end',
-    `clear ${figures} ${order} ${targets} ${index} ${png} ${failed}`,
+    `clear ${figures} ${order} ${targets} ${index} ${png} ${stagePng} ${failed}`,
   ].join('; ');
 }
 
@@ -209,7 +214,7 @@ async function captureHighResFigures(options: CaptureOptions, deps: CaptureFigur
       mayHaveExports = false;
       throw new MatlabError('no-figures', 'MATLAB Online 当前没有所选图窗。', '检查 figure 序号，或先用 matlab_run 画图。');
     }
-    if (/^<<<DSH:HIGHRES:EXPORT_FAILED>>>\s*$/m.test(outcome.output)) throw new Error('exportgraphics 和 print 均未生成可用的 PNG。');
+    if (/^<<<DSH:HIGHRES:EXPORT_FAILED>>>\s*$/m.test(outcome.output)) throw new Error('MATLAB 导出 PNG 或复制到 Drive 回读路径失败。');
     const manifest = /^<<<DSH:HIGHRES:(\d+):(\d+)>>>\s*$/m.exec(outcome.output);
     if (!manifest) throw new Error('MATLAB 没有返回高分辨率 PNG 清单。');
     const total = Number(manifest[1]);
@@ -233,7 +238,9 @@ async function captureHighResFigures(options: CaptureOptions, deps: CaptureFigur
     throw new MatlabError('screenshot-failed', `高分辨率截图失败：${error instanceof Error ? error.message : String(error)}`, HIGH_RES_HINT);
   } finally {
     if (mayHaveExports && !signal?.aborted) {
-      const value = remotePaths.map((path) => `if isfile('${path}'), delete('${path}'); end`).join('; ');
+      const stagePaths = Array.from({ length: limit }, (_, index) => `/MATLAB Drive/dsh_highres_stage_${token}_${index + 1}.png`);
+      const value = [...remotePaths, ...stagePaths]
+        .map((path) => `try, if isfile('${path}'), delete('${path}'); end; catch, end`).join('; ');
       await run({ mode: 'raw', value, timeoutMs: 10_000, cwd: null, quiet: true, signal }, options.connection).catch(() => {});
     }
   }

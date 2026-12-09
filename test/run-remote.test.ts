@@ -6,6 +6,7 @@ import test from 'node:test';
 
 import type { Cdp } from '../src/cdp/client.js';
 import type { ExecutionContextDescription, PageTarget } from '../src/cdp/types.js';
+import { MatlabError } from '../src/matlab/errors.js';
 import { runRemote } from '../src/matlab/run.js';
 import { captureFigures } from '../src/matlab/screenshot.js';
 import type { OnlineSession } from '../src/matlab/session.js';
@@ -19,6 +20,7 @@ class FakeOnlineCdp {
   input = '>> ' + String.fromCharCode(10);
   output = '';
   readPayload: Buffer | null = null;
+  corruptReadChecksum = false;
   canvasPayload: Buffer | null = null;
   helperInstalled: boolean;
   failUndefinedOnce: boolean;
@@ -77,13 +79,13 @@ class FakeOnlineCdp {
     const token = /:B:','([a-z0-9]+)'/i.exec(command)?.[1] ?? 'tok';
     const begin = `<<<DSH:B:${token}>>>`;
     const end = `<<<DSH:E:${token}>>>`;
-    const readToken = /dsh_readfile_\w+\(.*?, '([a-z0-9]+)', 480, 0\.08, \d+\)/.exec(command)?.[1];
+    const readToken = /dsh_readfile_\w+\(.*?, '([a-z0-9]+)', 480, 0\.\d+, \d+\)/.exec(command)?.[1];
     if (readToken && this.readPayload) {
       const prefix = `[DSH:RD:${readToken}`;
       const data = this.readPayload;
       this.output = [
         `${prefix}:0001:${data.length}]${data.toString('base64')}`,
-        `${prefix}:total]${data.length}:${readChecksum(data)}`,
+        `${prefix}:total]${data.length}:${readChecksum(data) + Number(this.corruptReadChecksum)}`,
         `${prefix}:end]`,
       ].join('\n');
       return;
@@ -243,10 +245,10 @@ test('runRemote：Unicode 上传使用 ASCII 别名，恢复原名，并按配�
     const runCommand = cdp.commands.find((command) => command.includes('dshv_run_ok'));
     assert.ok(runCommand);
     assert.match(runCommand, /^[\x20-\x7e]+$/);
-    assert.ok(runCommand.includes('copyfile(fullfile(f(i).folder'), '从上传目录复制原始字节');
+    assert.ok(runCommand.includes('copyfile(fullfile(dshv_upload_dir'), '从上传目录复制原始字节');
     assert.ok(runCommand.includes('fullfile(dshv_alias_run_dir, char(['), '在运行目录恢复 Unicode 文件名');
     const cleanupPaths = aliases.flatMap((path) => [
-      `fullfile(f(i).folder, '${basename(path)}')`,
+      `fullfile(dshv_upload_dir, '${basename(path)}')`,
       `fullfile(dshv_alias_run_dir, '${basename(path)}')`,
     ]);
     assert.ok(runCommand.includes(`{${cleanupTempScripts === false ? '' : cleanupPaths.join(', ')}}, dshv_orig_pwd)`));
@@ -269,8 +271,29 @@ test('readRemoteFile：fake CDP 回读 Unicode 路径、保留本地文件名并
   assert.deepEqual(await readFile(result.savedPath), cdp.readPayload);
   assert.ok(cdp.commands[0].includes(toMatlabCharExpr(remotePath)));
   assert.match(cdp.commands[0], /^[\x20-\x7e]+$/);
-  assert.match(cdp.commands[1], /delete\(p\)/);
+  assert.match(cdp.commands[1], /delete\(dshv_rd_p\)/);
   await assert.rejects(() => access(cdp.uploads[0][0]));
+});
+
+test('readRemoteFile：三次校验失败后，在关闭 CDP 前清理一次性 helper', async () => {
+  let commandsBeforeClose = 0;
+  const cdp = new class extends FakeOnlineCdp {
+    override close(): void {
+      commandsBeforeClose = this.commands.length;
+    }
+  }();
+  cdp.readPayload = Buffer.from('corrupt checksum');
+  cdp.corruptReadChecksum = true;
+  await assert.rejects(() => readRemoteFile({ remotePath: 'report.csv' }, {
+    openSession: async () => makeSession(cdp),
+    helperTemplate: 'matlab/dsh_readfile.m',
+  }), (error: unknown) => error instanceof MatlabError && error.code === 'read-failed');
+  const helperName = basename(cdp.uploads[0][0], '.m');
+  assert.equal(cdp.uploads.length, 1);
+  assert.equal(commandsBeforeClose, 4);
+  assert.ok(cdp.commands.slice(0, 3).every((command) => command.includes(`${helperName}('report.csv',`)));
+  assert.ok(cdp.commands[3].includes(`dshv_rd_p = which('${helperName}')`));
+  assert.match(cdp.commands[3], /delete\(dshv_rd_p\)/);
 });
 
 test('captureFigures：fake CDP 覆盖默认 canvas 与 dpi 单独开启高分导出', async (t) => {

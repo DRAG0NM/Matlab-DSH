@@ -58,7 +58,10 @@ test('highRes MATLAB export command clamps dpi and uses legal ASCII MATLAB ident
   assert.match(command, /Resolution', 600/);
   assert.match(command, /findobj\(0, 'Type', 'figure'\)/);
   assert.match(command, /sort\(\[dshv_figures_tok123.Number\]\)/);
-  assert.match(command, /print\(dshv_targets_tok123/);
+  assert.match(command, /exportgraphics\(dshv_targets_tok123\(dshv_index_tok123\), dshv_stage_png_tok123/);
+  assert.match(command, /print\(dshv_targets_tok123\(dshv_index_tok123\), dshv_stage_png_tok123/);
+  assert.match(command, /dshv_export_failed_tok123 = ~copyfile\(dshv_stage_png_tok123, dshv_png_tok123, 'f'\); catch, dshv_export_failed_tok123 = true/);
+  assert.match(command, /delete\(dshv_stage_png_tok123\).*~isfile\(dshv_png_tok123\)/);
   assertNoLeadingUnderscore(command);
 });
 
@@ -66,13 +69,16 @@ test('captureFigures highRes：导出、回读 PNG、解析尺寸并删除远端
   const calls: RunOptions[] = [];
   let remotePath = '';
   let expectedRemotePath = '';
+  let stageRemotePath = '';
   const image = png(1600, 1200);
   const captured = await captureFigures({ highRes: true, dpi: 300, figure: 2 }, {
     runRemote: async (options) => {
       calls.push(options);
-      if (options.value?.startsWith('if isfile(')) return { kind: 'raw-ok', output: '' };
-      const token = /dsh_highres_([A-Za-z0-9]+)_/.exec(options.value ?? '')?.[1] ?? 'tok';
+      if (options.value?.startsWith('try, if isfile(')) return { kind: 'raw-ok', output: '' };
+      const token = /dsh_highres_stage_([A-Za-z0-9]+)_/.exec(options.value ?? '')?.[1];
+      assert.ok(token);
       expectedRemotePath = `/MATLAB Drive/dsh_highres_${token}_1.png`;
+      stageRemotePath = `/MATLAB Drive/dsh_highres_stage_${token}_1.png`;
       return {
         kind: 'raw-ok' as const,
         output: '<<<DSH:HIGHRES:5:1>>>',
@@ -90,6 +96,7 @@ test('captureFigures highRes：导出、回读 PNG、解析尺寸并删除远端
   assert.match(calls[0].value ?? '', /Resolution', 300/);
   assert.equal(calls.length, 2);
   assert.ok(calls[1].value?.includes(`delete('${expectedRemotePath}')`));
+  assert.ok(calls[1].value?.includes(`delete('${stageRemotePath}')`));
 });
 
 test('captureFigures highRes：no-figures marker is reported', async () => {
@@ -113,5 +120,6 @@ test('captureFigures highRes：export failure is not downgraded to a canvas scre
     (error: unknown) => error instanceof MatlabError && error.code === 'screenshot-failed',
   );
   assert.equal(calls.length, 2);
-  assert.equal(calls[1].value?.match(/delete\(/g)?.length, 4);
+  assert.equal(calls[1].value?.match(/delete\(/g)?.length, 8);
+  assert.equal(calls[1].value?.match(/delete\('\/MATLAB Drive\/dsh_highres_stage_/g)?.length, 4);
 });

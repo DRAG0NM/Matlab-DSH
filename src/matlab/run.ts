@@ -206,10 +206,11 @@ export function buildSearchRunCommand(
   const scriptExpr = toMatlabCharExpr(scriptName);
   const command = [
     'clc',
-    `f = [dir(${toMatlabCharExpr(`**/${scriptName}`)}); dir(${toMatlabCharExpr(`/MATLAB Drive/**/${scriptName}`)})]`,
-    `if ~isempty(f), addpath(f(1).folder, '-begin'); end`,
+    `dshv_files = [dir(${toMatlabCharExpr(`**/${scriptName}`)}); dir(${toMatlabCharExpr(`/MATLAB Drive/**/${scriptName}`)})]`,
+    "if ~isempty(dshv_files), dshv_script_prev_path = addpath(dshv_files(1).folder, '-begin'); end",
     `dshv_script_path = ${scriptExpr}`,
-    `if ~isempty(f), dshv_script_path = fullfile(f(1).folder, ${scriptExpr}); end`,
+    `if ~isempty(dshv_files), dshv_script_path = fullfile(dshv_files(1).folder, ${scriptExpr}); end`,
+    'clear dshv_files dshv_script_prev_path',
   ];
   command.push(
     ...helperVersionGate(
@@ -313,7 +314,7 @@ function helperVersionGate(token: string, invocation: string): string[] {
   const escapedBegin = `['<<<DSH',':B:','${token}','>>>']`;
   const escapedEnd = `['<<<DSH',':E:','${token}','>>>']`;
   return [
-    "addpath('/MATLAB Drive', '-begin')",
+    "dshv_prev_path = addpath('/MATLAB Drive', '-begin')",
     'clear dsh_run',
     "dshv_orig_pwd = pwd",
     "dshv_run_path = '/MATLAB Drive/dsh_run.m'",
@@ -340,7 +341,7 @@ function helperVersionGate(token: string, invocation: string): string[] {
     "fprintf('<<<DSH:HELPER:MISSING>>>\\n')",
     `fprintf('%s\\n', ${escapedEnd})`,
     'end',
-    'clear dshv_orig_pwd dshv_run_path dshv_run_ok dshv_run_s dshv_run_error',
+    'clear dshv_orig_pwd dshv_run_path dshv_run_ok dshv_run_s dshv_run_error dshv_prev_path',
   ];
 }
 
@@ -370,7 +371,7 @@ export function buildInstallRunHelperCommand(token: string): string {
     '[~, dshv_i] = max([dshv_h.datenum])',
     'dshv_source = fullfile(dshv_h(dshv_i).folder, dshv_h(dshv_i).name)',
     "if ~strcmp(dshv_source, dshv_root), copyfile(dshv_source, dshv_root, 'f'); end",
-    "addpath('/MATLAB Drive', '-begin')",
+    "dshv_prev_path = addpath('/MATLAB Drive', '-begin')",
     'clear dsh_run',
     "dshv_ready = exist(dshv_root, 'file') == 2",
     'if dshv_ready',
@@ -385,7 +386,7 @@ export function buildInstallRunHelperCommand(token: string): string {
     "if dshv_ready, fprintf('<<<DSH:HELPER:READY>>>\\n'); else, fprintf('<<<DSH:HELPER:MISSING>>>\\n'); end",
     `fprintf('%s\\n', ['<<<DSH',':E:','${token}','>>>'])`,
     'end',
-    'clear dshv_root dshv_root_contents dshv_r dshv_h dshv_k dshv_p dshv_i dshv_source dshv_ready',
+    'clear dshv_root dshv_root_contents dshv_r dshv_h dshv_k dshv_p dshv_i dshv_source dshv_ready dshv_prev_path',
   ].join('; ');
 }
 
@@ -486,17 +487,18 @@ export function buildUploadRunCommand(
   cleanupAliases = false,
 ): string {
   const endMark = `['<<<DSH',':E:','${token}','>>>']`;
-  const runDir = cwd ? toMatlabCharExpr(cwd) : 'f(i).folder';
+  const uploadDir = 'dshv_upload_dir';
+  const runDir = cwd ? toMatlabCharExpr(cwd) : uploadDir;
   const persist = persistBase ? 'true' : 'false';
-  const normalRun = `dsh_run(fullfile(f(i).folder, ${toMatlabCharExpr(scriptName)}), '${token}', ${runDir}, false, ${persist})`;
+  const normalRun = `dsh_run(fullfile(${uploadDir}, ${toMatlabCharExpr(scriptName)}), '${token}', ${runDir}, false, ${persist})`;
   const stagedNames = [scriptName, ...companionNames];
   const copyToRunDir = (from: string, to: string) =>
-    `copyfile(fullfile(f(i).folder, ${toMatlabCharExpr(from)}), fullfile(dshv_alias_run_dir, ${toMatlabCharExpr(to)}), 'f')`;
+    `copyfile(fullfile(${uploadDir}, ${toMatlabCharExpr(from)}), fullfile(dshv_alias_run_dir, ${toMatlabCharExpr(to)}), 'f')`;
   const aliasPaths = cleanupAliases ? uploadAliases.flatMap(({ alias }) => [
-    `fullfile(f(i).folder, ${toMatlabCharExpr(alias)})`,
+    `fullfile(${uploadDir}, ${toMatlabCharExpr(alias)})`,
     `fullfile(dshv_alias_run_dir, ${toMatlabCharExpr(alias)})`,
   ]) : [];
-  if (cleanupScript) aliasPaths.push(`fullfile(f(i).folder, ${toMatlabCharExpr(scriptName)})`);
+  if (cleanupScript) aliasPaths.push(`fullfile(${uploadDir}, ${toMatlabCharExpr(scriptName)})`);
   const aliasRun = [
     'dshv_alias_ready = true',
     'try',
@@ -506,7 +508,7 @@ export function buildUploadRunCommand(
       'cd(dshv_alias_run_dir)',
       'dshv_alias_run_dir = pwd',
       "cd('/MATLAB Drive')",
-      `if ~strcmp(f(i).folder, dshv_alias_run_dir), ${stagedNames.map((name) => copyToRunDir(name, name)).join('; ')}; end`,
+      `if ~strcmp(${uploadDir}, dshv_alias_run_dir), ${stagedNames.map((name) => copyToRunDir(name, name)).join('; ')}; end`,
     ] : []),
     ...uploadAliases.map(({ alias, originalName }) => copyToRunDir(alias, originalName)),
     'catch',
@@ -521,16 +523,19 @@ export function buildUploadRunCommand(
   ];
   const command = [
     'clc',
-    `f = dir(${toMatlabCharExpr(`**/${scriptName}`)})`,
-    `if isempty(f), f = dir(${toMatlabCharExpr(`/MATLAB Drive/**/${scriptName}`)}); end`,
-    'if isempty(f)',
+    `dshv_files = dir(${toMatlabCharExpr(`**/${scriptName}`)})`,
+    `if isempty(dshv_files), dshv_files = dir(${toMatlabCharExpr(`/MATLAB Drive/**/${scriptName}`)}); end`,
+    'if isempty(dshv_files)',
     `fprintf('${UPLOAD_MISS_MARKER}\\n')`,
     `fprintf('%s\\n', ${endMark})`,
     'else',
-    '[~, i] = max([f.datenum])',
-    `addpath(f(i).folder, '-begin')`,
+    '[~, dshv_file_index] = max([dshv_files.datenum])',
+    `${uploadDir} = dshv_files(dshv_file_index).folder`,
+    `dshv_script_prev_path = addpath(${uploadDir}, '-begin')`,
+    'clear dshv_files dshv_file_index dshv_script_prev_path',
     ...helperVersionGate(token, uploadAliases.length ? aliasRun.join('; ') : normalRun),
     'end',
+    'clear dshv_files dshv_upload_dir',
   ];
   return command.join('; ');
 }
