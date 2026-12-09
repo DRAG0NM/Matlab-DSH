@@ -60,6 +60,7 @@ jobs:
             "docs/images/banner.svg",
             "README.md",
             "README.zh-CN.md",
+            "SECURITY.md",
             "LICENSE",
           ];
           const missing = required.filter((p) => !have.has(p));

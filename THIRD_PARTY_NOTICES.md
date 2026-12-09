@@ -1,6 +1,6 @@
 # Third-Party Notices / 第三方声明
 
-`matlab-dsh` is an independent MIT-licensed project. It does **not** vendor or redistribute any
+`@drag0nm/matlab-dsh` is an independent MIT-licensed project. It does **not** vendor or redistribute any
 third-party binary, source tree, skill package or private protocol implementation. This file documents
 the dependencies it builds on, for transparency only.
 

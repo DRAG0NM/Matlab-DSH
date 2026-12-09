@@ -32,7 +32,7 @@
   "title": { "en": "dsh-matlab", "zh": "MATLAB 执行能力" },
   "plugins": [
     {
-      "name": "matlab-dsh",
+      "name": "@drag0nm/matlab-dsh",
       "title": { "en": "MATLAB Online", "zh": "MATLAB Online 执行器" },
       "description": { "en": "Run MATLAB in your own MATLAB Online session", "zh": "在你自己的 MATLAB Online 会话里执行 MATLAB" },
       "icon": "icons/matlab-dsh.svg",

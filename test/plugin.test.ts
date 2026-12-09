@@ -44,7 +44,7 @@ function registerTools(config: Record<string, unknown> = {}, deps: PluginDeps = 
 }
 
 test('插件元信息：名字与注入的服务', () => {
-  assert.equal(name, 'matlab-dsh');
+  assert.equal(name, '@drag0nm/matlab-dsh');
   assert.deepEqual(inject, ['tools']);
 });
 

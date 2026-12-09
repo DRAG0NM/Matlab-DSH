@@ -58,7 +58,7 @@ import {
   type LocalRunResult,
 } from './matlab/local.js'
 
-export const name = 'matlab-dsh'
+export const name = '@drag0nm/matlab-dsh'
 export const inject = ['tools']
 
 /** `backend` 配置。 */

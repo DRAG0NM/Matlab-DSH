@@ -1,20 +1,26 @@
 {
-  "name": "matlab-dsh",
+  "name": "@drag0nm/matlab-dsh",
   "version": "1.0.0",
   "description": "Run MATLAB locally with MATLAB or GNU Octave, or in your own signed-in MATLAB Online session, from a DeepSeek Harness agent.",
+  "homepage": "https://github.com/DRAG0NM/Matlab-DSH#readme",
   "keywords": [
     "dsh",
     "dsh-bundle",
+    "dsh-plugin",
     "deepseek-harness",
+    "ai-agent",
     "matlab",
     "octave",
     "matlab-online",
     "matlab-local",
     "browser-automation",
-    "cdp"
+    "cdp",
+    "mcp"
   ],
   "type": "module",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "lib/plugin.js",
   "types": "lib/plugin.d.ts",
   "exports": {
@@ -43,7 +49,11 @@
   "files": [
     "lib",
     "matlab",
-    "docs",
+    "docs/DETAIL.md",
+    "docs/DETAIL.zh.md",
+    "docs/LOCAL-SETUP.md",
+    "docs/preview.svg",
+    "docs/images/banner.svg",
     "locale",
     "cordis.patch.yml",
     "icon.svg",
@@ -51,6 +61,7 @@
     "README.zh-CN.md",
     "CHANGELOG.md",
     "THIRD_PARTY_NOTICES.md",
+    "SECURITY.md",
     "LICENSE"
   ],
   "dsh": {

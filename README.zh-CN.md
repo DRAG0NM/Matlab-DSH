@@ -2,6 +2,10 @@
   <img src="docs/images/banner.svg" alt="Matlab-DSH —— 面向 DeepSeek Harness 的双后端 MATLAB 与 Octave 自动化" width="100%">
 </p>
 
+# Matlab-DSH
+
+很多学生和科研人员只有 MATLAB Online 许可，装不了几个 GB 的桌面 MATLAB；而官方 MCP 桥接又需要本机进程。Matlab-DSH 为 DeepSeek Harness 的 agent 同时接上两种后端：执行脚本、检查 checkcode 诊断、保留工作区状态、导出 300 dpi 图窗，并从已登录的 MATLAB Online 会话或本机 MATLAB / GNU Octave 取回文件。
+
 <p align="center">
   <b>简体中文</b> · <a href="README.md">English</a>
 </p>
@@ -13,15 +17,11 @@
   <img alt="License" src="https://img.shields.io/badge/License-MIT-0f766e?style=flat-square&labelColor=0f172a">
 </p>
 
-<p align="center">
-  在 DeepSeek Harness 里执行脚本、检查诊断、保留工作区、导出高分辨率图窗并取回产物 —— 本机 <b>MATLAB / GNU Octave</b> 与已登录的 <b>MATLAB Online</b> 会话都能用。
-</p>
-
-## 为什么做这个插件
+## 功能
 
 很多学生和科研人员拿到的只是 **MATLAB Online** 许可，而所用机器装不了几个 GB 的桌面 MATLAB：共用机房、轻薄本、受限账号都很常见。MathWorks 官方的 [MATLAB MCP Server](https://github.com/matlab/matlab-mcp-server) 与 [Agentic Toolkit](https://github.com/matlab/matlab-agentic-toolkit) 只面向本地桌面安装（`shareMATLABSession()` 需要本机进程），第三方桥接（`matlab-mcp-python`、`octave-mcp` 等）同样依赖本地可执行文件。
 
-**Matlab-DSH**（`matlab-dsh`）把这两条路都接进 DeepSeek Harness：
+**Matlab-DSH**（`@drag0nm/matlab-dsh`）把两种环境都接上：
 
 - **直接执行 MATLAB Online**：在你已登录的浏览器会话里，通过 Edge DevTools 把整条命令一次注入（**约 5 ms**，403 字符命令端到端约 1.0 s，逐字符输入约 8.0 s），热运行 **约 2.1–2.6 s**。
 - **产物与图窗的完整链路**：**约 75 ms** 的实时 canvas 截图，或 **72–600 dpi** 的报告级 PNG（300 dpi 的 `exportgraphics`，约 1965×1575）；Drive 回读带校验和，**约 4 KB/s**；中文脚本、数据与路径透明可用。
@@ -34,7 +34,13 @@
 
 这是一个独立的 MIT 实现，不 vendor MathWorks 的二进制、skills 或私有协议代码（见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
 
-## 安装（DSH 插件）
+## 快速开始
+
+```powershell
+dsh plugin --profile web add @drag0nm/matlab-dsh
+```
+
+安装后重启 profile（例如 `dsh web`）。
 
 ### 方式一：DSH 自定义插件索引
 
@@ -42,7 +48,7 @@
 
 1. 在 DSH 打开 **插件 → 实验性插件 → 自定义插件索引**。
 2. 打开 **发现 → 添加索引源**，填入已发布的索引地址（上游开启 Pages 后为 `https://drag0nm.github.io/Matlab-DSH/index.json`，详见 [docs/PUBLISHING.md](docs/PUBLISHING.md)）。
-3. 从目录里安装 `matlab-dsh`。
+3. 从目录里安装 `@drag0nm/matlab-dsh`。
 
 ### 方式二：从 Git 克隆本地构建
 
@@ -95,7 +101,7 @@ npm run build
 ```yaml
 - insert:
     - id: matlab
-      name: matlab-dsh
+      name: '@drag0nm/matlab-dsh'
       config:
         backend: auto
         persistWorkspace: false
@@ -124,7 +130,9 @@ npm run build
 3. **只用标准接口**：通过可见界面与公开的 DevTools API 操作，不逆向私有协议。
 4. **只在本机运行**：没有云端托管执行服务，也没有第三方中转。
 
-## 在线实测数据
+完整安全范围与漏洞披露方式见 **[SECURITY.md](SECURITY.md)**。
+
+## 真机实测
 
 以下数据在 **Edge 143 + CDP 9222 + MATLAB Online R2026b（构建 R427387d161）** 上端到端记录。本机 MATLAB/Octave 的安装与环境差异见 [docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md)。
 
@@ -147,7 +155,7 @@ npm run build
 - **[docs/PUBLISHING.md](docs/PUBLISHING.md)** — DSH 插件索引打包与分发说明
 - **[docs/PRIOR-ART.md](docs/PRIOR-ART.md)** — 与官方及社区同类项目的对比
 - **[docs/DETAIL.md](docs/DETAIL.md)** / **[docs/DETAIL.zh.md](docs/DETAIL.zh.md)** — 插件商店详情页
-- **[CHANGELOG.md](CHANGELOG.md)** · **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**
+- **[CHANGELOG.md](CHANGELOG.md)** · **[SECURITY.md](SECURITY.md)** · **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**
 
 ## 免责声明
 

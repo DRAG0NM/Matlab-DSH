@@ -18,7 +18,7 @@
   },
   "plugins": [
     {
-      "name": "matlab-dsh",
+      "name": "@drag0nm/matlab-dsh",
       "title": {
         "en": "Matlab-DSH",
         "zh": "Matlab-DSH"
@@ -40,7 +40,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/DRAG0NM/Matlab-DSH.git",
-            "commit": "7b45c20d61ea421e4f257aa89823c221884ea5ac"
+            "commit": "0b6324f3d103107ad3d0bafd4e5be52f40638298"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.5"

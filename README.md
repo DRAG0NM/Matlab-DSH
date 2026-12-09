@@ -2,6 +2,10 @@
   <img src="docs/images/banner.svg" alt="Matlab-DSH — Dual-backend MATLAB &amp; Octave automation for DeepSeek Harness" width="100%">
 </p>
 
+# Matlab-DSH
+
+Many students and researchers only hold a MATLAB Online license and cannot install a multi-gigabyte desktop MATLAB, while official MCP bridges require a local process. Matlab-DSH bridges both backends for DeepSeek Harness agents: run scripts, inspect checkcode diagnostics, preserve workspace state, export 300 dpi figures, and pull back files from your signed-in MATLAB Online session or local MATLAB / GNU Octave.
+
 <p align="center">
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
 </p>
@@ -13,15 +17,11 @@
   <img alt="License" src="https://img.shields.io/badge/License-MIT-0f766e?style=flat-square&labelColor=0f172a">
 </p>
 
-<p align="center">
-  Run scripts, inspect diagnostics, keep workspace state, capture high-DPI plots, and retrieve outputs from a DeepSeek Harness agent — on local <b>MATLAB / GNU Octave</b> or your signed-in <b>MATLAB Online</b> session.
-</p>
-
-## Why this plugin
+## Features
 
 Many students and researchers hold a **MATLAB Online** license on machines where installing a multi-gigabyte desktop MATLAB is impractical — shared lab PCs, thin laptops, or restricted accounts. MathWorks' official [MATLAB MCP Server](https://github.com/matlab/matlab-mcp-server) and [Agentic Toolkit](https://github.com/matlab/matlab-agentic-toolkit) only target local desktop installations (`shareMATLABSession()` requires a local process), and third-party bridges (`matlab-mcp-python`, `octave-mcp`, …) likewise require a local binary.
 
-**Matlab-DSH** (`matlab-dsh`) bridges both worlds from DeepSeek Harness:
+**Matlab-DSH** (`@drag0nm/matlab-dsh`) solves this across both environments:
 
 - **Direct MATLAB Online execution**: runs inside your own signed-in browser session over Edge DevTools with **~5 ms** full-command injection (403-char command ~1.0 s end-to-end vs ~8.0 s per-character typing) and **~2.1–2.6 s** warm execution.
 - **Full artifact & figure loop**: **~75 ms** live canvas screenshots or **72–600 dpi** publication-grade PNG exports (`exportgraphics` at 300 dpi, ~1965×1575), **~4 KB/s** checksum-verified Drive readback, and transparent Unicode support for Chinese scripts, data files, and paths.
@@ -34,7 +34,13 @@ Many students and researchers hold a **MATLAB Online** license on machines where
 
 An independent MIT implementation — it never vendors MathWorks binaries, skills, or private protocol code (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
-## Install (DSH plugin)
+## Quick start
+
+```powershell
+dsh plugin --profile web add @drag0nm/matlab-dsh
+```
+
+Restart the profile (for example `dsh web`) after installing.
 
 ### Option 1: DSH Custom Plugin Index
 
@@ -42,7 +48,7 @@ This repository ships a ready-to-host DSH plugin index (`site/index.json`). Once
 
 1. In DSH, open **Plugins → Experimental Plugins → Custom Plugin Index**.
 2. Open **Discover → Add Index Source** and enter the published index URL (upstream target after Pages is enabled: `https://drag0nm.github.io/Matlab-DSH/index.json`, see [docs/PUBLISHING.md](docs/PUBLISHING.md)).
-3. Install `matlab-dsh` from the catalog.
+3. Install `@drag0nm/matlab-dsh` from the catalog.
 
 ### Option 2: Install from Git checkout (local bundle)
 
@@ -95,7 +101,7 @@ Example plugin config (`cordis.patch.yml` format):
 ```yaml
 - insert:
     - id: matlab
-      name: matlab-dsh
+      name: '@drag0nm/matlab-dsh'
       config:
         backend: auto
         persistWorkspace: false
@@ -124,6 +130,8 @@ Failures return stable machine-readable error codes with actionable next steps (
 3. **Standard interfaces only**: uses visible UI and public DevTools APIs without reverse-engineering private protocols.
 4. **Local to your machine**: no hosted cloud execution service or third-party relay.
 
+See **[SECURITY.md](SECURITY.md)** for full security scope and vulnerability disclosure details.
+
 ## Measured online benchmarks
 
 Recorded end-to-end on **Edge 143 + CDP 9222 + MATLAB Online R2026b (build R427387d161)**. See [docs/LOCAL-SETUP.md](docs/LOCAL-SETUP.md) for local MATLAB/Octave setup details and environment differences.
@@ -147,7 +155,7 @@ Recorded end-to-end on **Edge 143 + CDP 9222 + MATLAB Online R2026b (build R4273
 - **[docs/PUBLISHING.md](docs/PUBLISHING.md)** — DSH plugin index packaging and distribution notes
 - **[docs/PRIOR-ART.md](docs/PRIOR-ART.md)** — comparison with official and community prior art
 - **[docs/DETAIL.md](docs/DETAIL.md)** / **[docs/DETAIL.zh.md](docs/DETAIL.zh.md)** — plugin store detail pages
-- **[CHANGELOG.md](CHANGELOG.md)** · **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**
+- **[CHANGELOG.md](CHANGELOG.md)** · **[SECURITY.md](SECURITY.md)** · **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**
 
 ## Disclaimer
 

@@ -1,6 +1,6 @@
 - insert:
     - id: matlab
-      name: matlab-dsh
+      name: '@drag0nm/matlab-dsh'
       config:
         cdpPort: 9222
         frame: matlab-1b
