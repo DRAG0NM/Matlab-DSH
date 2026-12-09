@@ -12,17 +12,24 @@
  * 因此不需要切换标签页，直接逐个 `toDataURL('image/png')` 即可——
  * 又快（秒级）、又没有“切页后拿到上一张画面”的竞态。
  *
- * 设计取舍：截图是「所见即所得」，不做白底重排；需要报告级白底图时，
- * 让用户在 matlab_run 里用 exportgraphics 自己导出。
+ * 高分辨率模式在 MATLAB 侧导出临时 PNG，使用文件回读通道取得原始字节。
  */
 
 import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
-import { randomToken, sleep, throwIfAborted } from '../utils.js';
+import { parsePngSize, randomToken, sleep, throwIfAborted } from '../utils.js';
 import { MatlabError } from './errors.js';
+import { runRemote } from './run.js';
+import { readRemoteFile } from './transfer.js';
 import { ensureIde, openOnlineSession, type OnlineSession, type SessionConnection } from './session.js';
+
+export interface CaptureFigureDeps {
+  runRemote?: typeof runRemote;
+  readRemoteFile?: typeof readRemoteFile;
+  openSession?: typeof openOnlineSession;
+}
 
 /** 截图参数。 */
 export interface CaptureOptions {
@@ -33,6 +40,10 @@ export interface CaptureOptions {
   connection?: SessionConnection;
   /** 单次最多导出几张，默认 4（与附件回传数量、token 成本平衡）。 */
   maxFigures?: number;
+  /** Export a white-background report PNG from MATLAB instead of reading the IDE canvas. */
+  highRes?: boolean;
+  /** Export resolution, clamped to 72–600 dpi. Defaults to 300. */
+  dpi?: number;
   /** 可选取消信号：DSH 宿主取消任务时立即停止连接、轮询与点击。 */
   signal?: AbortSignal;
 }
@@ -58,6 +69,7 @@ export interface CaptureResult {
 
 const DEFAULT_OUT_DIR = join(homedir(), '.dsh', 'browser-lab', 'screenshots');
 const MAX_FIGURES_DEFAULT = 4;
+const HIGH_RES_HINT = '确认图窗仍打开且 MATLAB Drive 可写后重试，或在脚本内调用 exportgraphics。';
 
 /**
  * 列出图窗面板：`.figureContentPane` 按 DOM 顺序对应标签页顺序；
@@ -138,6 +150,93 @@ export function figureFileName(token: string, index: number): string {
 export function captureLimitNote(total: number, captured: number): string {
   if (total <= captured) return '';
   return `共有 ${total} 个图窗，本次只截取 ${captured} 张；可传 figure 指定序号，或再次调用取得其余图片。`;
+}
+
+export function buildHighResExportCommand(token: string, figure?: number | null, dpi = 300, maxFigures = 4): string {
+  const safeDpi = Math.max(72, Math.min(600, Math.round(dpi)));
+  const limit = Math.max(1, Math.trunc(maxFigures));
+  const figures = `dshv_figures_${token}`;
+  const targets = `dshv_targets_${token}`;
+  const order = `dshv_order_${token}`;
+  const index = `dshv_index_${token}`;
+  const png = `dshv_png_${token}`;
+  const failed = `dshv_export_failed_${token}`;
+  const selection = figure === undefined || figure === null
+    ? `1:min(numel(${figures}), ${limit})`
+    : `${figure}`;
+  return [
+    `${figures} = findobj(0, 'Type', 'figure')`,
+    `if numel(${figures}) < ${figure ?? 1}, fprintf('<<<DSH:HIGHRES:NO_FIGURE>>>\\n')`,
+    'else',
+    `[~, ${order}] = sort([${figures}.Number])`,
+    `${figures} = ${figures}(${order})`,
+    `${targets} = ${figures}(${selection})`,
+    `${failed} = false`,
+    `for ${index} = 1:numel(${targets})`,
+    `${png} = fullfile('/MATLAB Drive', ['dsh_highres_${token}_' num2str(${index}) '.png'])`,
+    'try',
+    `exportgraphics(${targets}(${index}), ${png}, 'Resolution', ${safeDpi}, 'BackgroundColor', 'white')`,
+    'catch',
+    `try, print(${targets}(${index}), ${png}, '-dpng', sprintf('-r%d', ${safeDpi})); catch, ${failed} = true; end`,
+    'end',
+    `if ${failed} || ~isfile(${png}), ${failed} = true; break; end`,
+    'end',
+    `if ${failed}, fprintf('<<<DSH:HIGHRES:EXPORT_FAILED>>>\\n'); else, fprintf('<<<DSH:HIGHRES:%d:%d>>>\\n', numel(${figures}), numel(${targets})); end`,
+    'end',
+    `clear ${figures} ${order} ${targets} ${index} ${png} ${failed}`,
+  ].join('; ');
+}
+
+async function captureHighResFigures(options: CaptureOptions, deps: CaptureFigureDeps): Promise<CaptureResult> {
+  const dpi = Math.max(72, Math.min(600, Math.round(options.dpi ?? 300)));
+  const { figure, signal } = options;
+  if (figure != null && (!Number.isInteger(figure) || figure < 1)) {
+    throw new MatlabError('no-figures', `第 ${figure} 个图窗不存在。`, '传入从 1 开始的图窗序号。');
+  }
+  const limit = figure == null ? Math.max(1, Math.trunc(options.maxFigures ?? MAX_FIGURES_DEFAULT)) : 1;
+  const token = randomToken();
+  const run = deps.runRemote ?? runRemote;
+  const readFile = deps.readRemoteFile ?? readRemoteFile;
+  const remotePaths = Array.from({ length: limit }, (_, index) => `/MATLAB Drive/dsh_highres_${token}_${index + 1}.png`);
+  let mayHaveExports = true;
+  try {
+    const outcome = await run({
+      mode: 'raw', value: buildHighResExportCommand(token, figure, dpi, limit),
+      timeoutMs: 60_000, cwd: null, quiet: true, signal,
+    }, options.connection);
+    if (outcome.kind !== 'raw-ok') throw new Error('MATLAB 未在时限内完成 PNG 导出。');
+    if (/^<<<DSH:HIGHRES:NO_FIGURE>>>\s*$/m.test(outcome.output)) {
+      mayHaveExports = false;
+      throw new MatlabError('no-figures', 'MATLAB Online 当前没有所选图窗。', '检查 figure 序号，或先用 matlab_run 画图。');
+    }
+    if (/^<<<DSH:HIGHRES:EXPORT_FAILED>>>\s*$/m.test(outcome.output)) throw new Error('exportgraphics 和 print 均未生成可用的 PNG。');
+    const manifest = /^<<<DSH:HIGHRES:(\d+):(\d+)>>>\s*$/m.exec(outcome.output);
+    if (!manifest) throw new Error('MATLAB 没有返回高分辨率 PNG 清单。');
+    const total = Number(manifest[1]);
+    const count = Number(manifest[2]);
+    if (count < 1 || count > limit || count > total) throw new Error('MATLAB 返回的 PNG 数量无效。');
+    const figures: CapturedFigure[] = [];
+    for (const [index, remotePath] of remotePaths.slice(0, count).entries()) {
+      const result = await readFile({
+        remotePath, connection: options.connection, outDir: options.outDir ?? DEFAULT_OUT_DIR,
+        maxBytes: 8 * 1024 * 1024, timeoutMs: 300_000, signal,
+      });
+      const { width, height } = parsePngSize(result.data);
+      if (!width || !height) throw new Error(`回读结果缺少有效的 PNG 尺寸：${remotePath}`);
+      figures.push({ label: `Figure ${figure ?? index + 1}`, file: basename(result.savedPath), path: result.savedPath, bytes: result.data.length, width, height });
+    }
+    const note = [`已从 MATLAB 导出 ${dpi} dpi PNG。`, figure == null ? captureLimitNote(total, count) : ''];
+    return { figures, total, note: note.filter(Boolean).join('\n') };
+  } catch (error) {
+    throwIfAborted(signal);
+    if (error instanceof MatlabError && error.code === 'no-figures') throw error;
+    throw new MatlabError('screenshot-failed', `高分辨率截图失败：${error instanceof Error ? error.message : String(error)}`, HIGH_RES_HINT);
+  } finally {
+    if (mayHaveExports && !signal?.aborted) {
+      const value = remotePaths.map((path) => `if isfile('${path}'), delete('${path}'); end`).join('; ');
+      await run({ mode: 'raw', value, timeoutMs: 10_000, cwd: null, quiet: true, signal }, options.connection).catch(() => {});
+    }
+  }
 }
 
 /** 读取图窗面板列表。 */
@@ -303,10 +402,11 @@ async function saveCapture(
  *
  * @throws MatlabError `no-figures` / `screenshot-failed`
  */
-export async function captureFigures(options: CaptureOptions = {}): Promise<CaptureResult> {
+export async function captureFigures(options: CaptureOptions = {}, deps: CaptureFigureDeps = {}): Promise<CaptureResult> {
   const signal = options.signal ?? options.connection?.signal;
   throwIfAborted(signal);
-  const session = await openOnlineSession({ ...(options.connection ?? {}), signal });
+  if (options.highRes ?? (options.dpi !== undefined)) return captureHighResFigures({ ...options, signal }, deps);
+  const session = await (deps.openSession ?? openOnlineSession)({ ...(options.connection ?? {}), signal });
   try {
     await ensureIde(session, signal);
     const maxFigures = Math.max(1, options.maxFigures ?? MAX_FIGURES_DEFAULT);

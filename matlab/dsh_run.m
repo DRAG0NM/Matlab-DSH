@@ -1,5 +1,5 @@
-function dsh_run(fname, tok, runDir, cleanupScript, persistBase)
-% DSH_RUN_VERSION=wave2-p2
+function dsh_run(fname, tok, runDir, cleanupScript, persistBase, logSourceName, uploadAliases, restoreTo)
+% DSH_RUN_VERSION=wave3-p3
 %DSH_RUN  在隔离工作区运行一个 .m 脚本，把完整输出写入日志文件。
 %   命令行窗口的滚动区会随窗口大小变化，长输出可能把开始哨兵挤出去，
 %   所以完整输出必须落盘，窗口里通过尾部落盘提示和结束哨兵确认完成与截断。
@@ -8,9 +8,11 @@ function dsh_run(fname, tok, runDir, cleanupScript, persistBase)
 %   tok           : 本次运行的唯一标记
 %   runDir        : 可选，运行期间临时切换到的目录（脚本与同目录数据文件的常见用法）
 %   cleanupScript : 可选，默认 false。为 true 时运行结束后删除本次上传的一次性
-%                   脚本（只由驱动在 code 模式传 true；用户自己的 .m 永远不删，
-%                   .log 也保留）。失败静默忽略。
+%                   code 脚本。用户的 .m 和 .log 保留。失败静默忽略。
 %   persistBase   : 可选，默认 false。为 true 时在 MATLAB base 工作区运行脚本。
+%   logSourceName : 可选，使用临时执行别名时用原文件名命名日志。
+%   uploadAliases : 可选，待清理的一次性上传文件的绝对路径。
+%   restoreTo     : 可选，即使 base 执行清除临时变量也能恢复到调用方目录。
 %
 % 为什么需要 runDir：上传的脚本可能落在 Files 面板的当前目录，而不是 MATLAB 的
 % pwd；脚本里用相对路径读同目录的数据文件时会找不到。这里在隔离工作区里临时
@@ -23,6 +25,15 @@ function dsh_run(fname, tok, runDir, cleanupScript, persistBase)
     end
     if nargin < 5
         persistBase = false;
+    end
+    if nargin < 6
+        logSourceName = fname;
+    end
+    if nargin < 7
+        uploadAliases = {};
+    end
+    if nargin < 8
+        restoreTo = pwd;
     end
     beginMark = ['<<<DSH', ':B:', tok, '>>>'];
     endMark   = ['<<<DSH', ':E:', tok, '>>>'];
@@ -51,75 +62,65 @@ function dsh_run(fname, tok, runDir, cleanupScript, persistBase)
     % 约 200 字符处拆开，避免整块被截断。折行只影响窗口显示，.log 仍写原文。
     wrapWidth = 200;
 
-    oldDir = pwd;
-    moved = false;
+    restoreDir = onCleanup(@() cd(restoreTo)); %#ok<NASGU>
     if ~isempty(runDir)
         try
             cd(runDir);
-            moved = true;
         catch
         end
     end
+
+    out = '';
     try
-        out = '';
-        try
-            if persistBase
-                dshv_execution_path = which(fname);
-                if isempty(dshv_execution_path)
-                    dshv_execution_info = dir(fname);
-                    if ~isempty(dshv_execution_info)
-                        dshv_execution_path = fullfile(dshv_execution_info(1).folder, dshv_execution_info(1).name);
-                    else
-                        dshv_execution_path = fname;
-                    end
+        if persistBase
+            dshv_execution_path = which(fname);
+            if isempty(dshv_execution_path)
+                dshv_execution_info = dir(fname);
+                if ~isempty(dshv_execution_info)
+                    dshv_execution_path = fullfile(dshv_execution_info(1).folder, dshv_execution_info(1).name);
+                else
+                    dshv_execution_path = fname;
                 end
-                dshv_eval_command = ['run(''' strrep(dshv_execution_path, '''', '''''') ''')'];
-                out = evalc('evalin(''base'', dshv_eval_command)');
-            else
-                out = evalc('dsh_runIsolated(fname)');
             end
-        catch err
-            out = [out sprintf('\n[mrun] MATLAB 错误: %s\n', err.message)]; %#ok<SPRINTFN>
-        end
-
-        % 完整输出落盘（UTF-8），供驱动器取回
-        [~, stem] = fileparts(fname);
-        logName = [stem '.log'];
-        fid = fopen(logName, 'w', 'n', 'UTF-8');
-        if fid > 0
-            fprintf(fid, '%s', out);
-            fclose(fid);
-        end
-
-        % 窗口里输出摘要：从末尾往前尽量多保留完整行 + 结束哨兵。
-        % 截取时将省略标记合并进紧邻结束哨兵的落盘提示，确保小窗口仍可见。
-        [shown, omitted] = dsh_windowSummary(out, bodyBudget, wrapWidth);
-        fprintf('%s\n', beginMark);
-        if ~isempty(shown)
-            fprintf('%s\n', shown{:});
-        end
-        if omitted > 0
-            fprintf(['[dsh_run] 完整输出已写入 ', logName, '（%d 字符，已省略前面 %d 字符）\n'], numel(out), omitted);
+            dshv_eval_command = ['run(''' strrep(dshv_execution_path, '''', '''''') ''')'];
+            out = evalc('evalin(''base'', dshv_eval_command)');
         else
-            fprintf(['[dsh_run] 完整输出已写入 ', logName, '（%d 字符）\n'], numel(out));
+            out = evalc('dsh_runIsolated(fname)');
         end
-        % 摘要与落盘提示都打完之后再删一次性脚本；删除失败不影响结果（脚本可能被
-        % 占用或已被用户移走），所以静默忽略。
-        if ~isempty(scriptPath)
-            try
-                delete(scriptPath);
-            catch
+    catch err
+        out = [out sprintf('\n[mrun] MATLAB 错误: %s\n', err.message)]; %#ok<SPRINTFN>
+    end
+
+    % 完整输出落盘（UTF-8），供驱动器取回。
+    [~, stem] = fileparts(logSourceName);
+    logName = [stem '.log'];
+    fid = fopen(logName, 'w', 'n', 'UTF-8');
+    if fid > 0
+        fprintf(fid, '%s', out);
+        fclose(fid);
+    end
+
+    for tempPath = unique([uploadAliases, {scriptPath}])
+        try
+            if isfile(tempPath{1})
+                delete(tempPath{1});
             end
-        end
-        fprintf('\n%s\n', endMark);
-    finally
-        if moved
-            try
-                cd(oldDir);
-            catch
-            end
+        catch
         end
     end
+
+    % 省略标记紧邻结束哨兵，确保小窗口仍可见。
+    [shown, omitted] = dsh_windowSummary(out, bodyBudget, wrapWidth);
+    fprintf('%s\n', beginMark);
+    if ~isempty(shown)
+        fprintf('%s\n', shown{:});
+    end
+    if omitted > 0
+        fprintf('[dsh_run] 完整输出已写入 %s（%d 字符，已省略前面 %d 字符）\n', logName, numel(out), omitted);
+    else
+        fprintf('[dsh_run] 完整输出已写入 %s（%d 字符）\n', logName, numel(out));
+    end
+    fprintf('\n%s\n', endMark);
 end
 
 function [shown, omitted] = dsh_windowSummary(out, bodyBudget, wrapWidth)

@@ -12,7 +12,7 @@
  * 关键细节：
  *   - helper 函数名带唯一 token（文件名随之变化），避免「替换文件」对话框和旧副本；
  *   - helper 上传后按递归 dir 检索 + 最新 mtime 定位，兼容上传落点漂移；
- *   - 命令行走文本输入，远程路径必须是纯 ASCII（中文路径会给出可行动的错误）。
+ *   - Unicode 路径编码为纯 ASCII MATLAB 表达式。
  */
 
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -20,7 +20,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { randomToken, sleep, throwIfAborted } from '../utils.js';
+import { hasControlCharacters, randomToken, sleep, throwIfAborted, toMatlabCharExpr } from '../utils.js';
 import { MatlabError } from './errors.js';
 import {
   ensureIde,
@@ -36,7 +36,7 @@ import { focusCommandWindow, typeAndVerify } from './run.js';
 
 /** 回读参数。 */
 export interface ReadRemoteOptions {
-  /** MATLAB Drive 里的路径（绝对路径或相对当前文件夹）。必须是纯 ASCII。 */
+  /** MATLAB Drive 里的路径（绝对路径或相对当前文件夹），允许 Unicode。 */
   remotePath: string;
   connection?: SessionConnection;
   outDir?: string;
@@ -110,7 +110,6 @@ export function buildReadCommand(
   token: string,
   options: { maxBytes: number; blockBytes: number; pauseSeconds: number },
 ): string {
-  const escaped = remotePath.replace(/'/g, "''");
   return [
     'clc',
     `r = dir('**/${functionName}.m')`,
@@ -119,7 +118,7 @@ export function buildReadCommand(
     `if isempty(r), r = dir('/MATLAB Drive/**/${functionName}.m'); end`,
     `[~, i] = max([r.datenum])`,
     `addpath(r(i).folder, '-begin')`,
-    `${functionName}('${escaped}', '${token}', ${options.blockBytes}, ${options.pauseSeconds}, ${options.maxBytes})`,
+    `${functionName}(${toMatlabCharExpr(remotePath)}, '${token}', ${options.blockBytes}, ${options.pauseSeconds}, ${options.maxBytes})`,
   ].join('; ');
 }
 
@@ -143,7 +142,7 @@ export function parseReadWindow(text: string, token: string, into?: ParsedRead):
     const index = rawLine.indexOf(prefix);
     if (index < 0) continue;
     const line = rawLine.slice(index);
-    const block = /^\[DSH:RD:[^:]+:(\d{4}):(\d+)\](.*)$/.exec(line);
+    const block = /^\[DSH:RD:[^:]+:(\d{4,}):(\d+)\](.*)$/.exec(line);
     if (block) {
       const number = Number(block[1]);
       const len = Number(block[2]);
@@ -212,9 +211,9 @@ export function defaultArtifactDir(): string {
 }
 
 /** 打开会话并准备（IDE 就绪、结构完整）。 */
-async function openReadySession(connection: SessionConnection | undefined, signal?: AbortSignal) {
+async function openReadySession(openSession: typeof openOnlineSession, connection: SessionConnection | undefined, signal?: AbortSignal) {
   throwIfAborted(signal);
-  const session = await openOnlineSession({ ...(connection ?? {}), signal });
+  const session = await openSession({ ...(connection ?? {}), signal });
   try {
     await ensureIde(session, signal);
     await waitForIdeReady(session, 10_000, signal);
@@ -311,12 +310,15 @@ async function cleanupReadHelper(
  *
  * @throws MatlabError `read-failed`（含「文件不存在」「超过上限」「内容不完整」）
  */
-export async function readRemoteFile(options: ReadRemoteOptions): Promise<ReadRemoteResult> {
-  if (!/^[\x20-\x7e]+$/.test(options.remotePath)) {
+export async function readRemoteFile(
+  options: ReadRemoteOptions,
+  deps: { openSession?: typeof openOnlineSession; helperTemplate?: string } = {},
+): Promise<ReadRemoteResult> {
+  if (!options.remotePath || hasControlCharacters(options.remotePath)) {
     throw new MatlabError(
       'read-failed',
-      `远程路径含非 ASCII 字符，无法逐字符敲进 MATLAB 命令行：${options.remotePath}`,
-      '先用 matlab_run 把文件 copyfile 到纯 ASCII 文件名（例如 out.csv），再读取。',
+      '远程路径不能为空或包含控制字符。',
+      '传入不含换行或控制字符的 MATLAB Drive 路径。',
     );
   }
   const connection = options.connection ?? {};
@@ -324,7 +326,7 @@ export async function readRemoteFile(options: ReadRemoteOptions): Promise<ReadRe
   throwIfAborted(signal);
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const session = await openReadySession(connection, signal);
+  const session = await openReadySession(deps.openSession ?? openOnlineSession, connection, signal);
   const initialContextId = session.ide?.id;
   if (initialContextId === undefined) throw new MatlabError('needs-login', 'MATLAB Online IDE 未就绪。', '打开 MATLAB Online 后重试。');
   let contextId = initialContextId;
@@ -346,7 +348,7 @@ export async function readRemoteFile(options: ReadRemoteOptions): Promise<ReadRe
   try {
     throwIfAborted(signal);
     const helperName = `dsh_readfile_${randomToken()}`;
-    const template = await readFile(HELPER_TEMPLATE, 'utf8');
+    const template = await readFile(deps.helperTemplate ?? HELPER_TEMPLATE, 'utf8');
     const helperPath = join(tmpdir(), `${helperName}.m`);
     await writeFile(helperPath, prepareReadHelper(template, helperName), 'utf8');
     try {
@@ -381,7 +383,7 @@ export async function readRemoteFile(options: ReadRemoteOptions): Promise<ReadRe
         throw new MatlabError(
           'read-failed',
           `MATLAB 侧读取失败：${state.error}`,
-          '确认文件在当前文件夹或 /MATLAB Drive 里；路径必须是纯 ASCII。',
+          '确认文件在当前文件夹或 /MATLAB Drive 里，并检查路径拼写。',
         );
       }
       const data = decodeReadResult(state);

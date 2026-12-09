@@ -7,6 +7,7 @@ import {
   buildInstallRunHelperCommand,
   buildRawCommand,
   buildSearchRunCommand,
+  buildUploadAliasCleanupCommand,
   buildUploadRunCommand,
   extractSentinelOutput,
   looksLikeMissingHelper,
@@ -49,7 +50,7 @@ function matlabCodeWithoutStringsAndComments(source: string): string {
 }
 
 function assertNoLeadingUnderscoreIdentifiers(source: string): void {
-  assert.doesNotMatch(matlabCodeWithoutStringsAndComments(source), /(?:^|[^A-Za-z0-9_])_[A-Za-z][A-Za-z0-9_]*/m);
+  assert.doesNotMatch(matlabCodeWithoutStringsAndComments(source), /(?:^|[^A-Za-z0-9_])_[A-Za-z0-9_]*/m);
 }
 
 test('sentinelMarks：开始/结束哨兵格式与 token 绑定', () => {
@@ -139,6 +140,13 @@ test('parseRunMarker：没有摘要行时返回 null（raw 模式不会产生它
   assert.deepEqual(parseRunMarker('ans = 2'), { logName: null, fullChars: null });
 });
 
+test('parseRunMarker：保留包含空格、百分号和 Unicode 的日志名', () => {
+  assert.deepEqual(parseRunMarker('[dsh_run] 完整输出已写入 实验 100% 😀.log（600 字符，已省略前面 41 字符）'), {
+    logName: '实验 100% 😀.log',
+    fullChars: 600,
+  });
+});
+
 test('parseOmittedChars：解析摘要第一行的显式省略标记', () => {
   const text = [
     '[dsh_run] 已省略前面 1234 字符',
@@ -196,11 +204,11 @@ test('run helper：pwd 旧副本遮蔽时仍按根路径校验、从根目录执
   assert.ok(command.includes("dshv_run_path = '/MATLAB Drive/dsh_run.m'"));
   assert.ok(command.includes("exist(dshv_run_path, 'file') == 2"));
   assert.ok(command.includes('fileread(dshv_run_path)'));
-  assert.ok(command.includes('DSH_RUN_VERSION=wave2-p2'));
+  assert.ok(command.includes('DSH_RUN_VERSION=wave3-p3'));
   assert.ok(command.includes("cd('/MATLAB Drive')"));
   assert.ok(command.includes(`dsh_run(dshv_script_path, '${TOKEN}', dshv_run_dir, true, false)`));
   assert.ok(command.includes('cd(dshv_orig_pwd)'));
-  assert.ok(command.includes('catch dshv_run_error; cd(dshv_orig_pwd); rethrow(dshv_run_error)'));
+  assert.ok(command.includes("catch dshv_run_error; if exist('dshv_orig_pwd', 'var'), cd(dshv_orig_pwd); end; rethrow(dshv_run_error)"));
   assert.ok(!command.includes("which('dsh_run')"));
   assert.ok(command.includes('<<<DSH:HELPER:MISSING>>>'));
 
@@ -210,7 +218,7 @@ test('run helper：pwd 旧副本遮蔽时仍按根路径校验、从根目录执
   assert.ok(install.includes("dshv_r = dir('/MATLAB Drive/**/dsh_run.m')"));
   assert.ok(install.indexOf("dir('/MATLAB Drive/dsh_run.m')") < install.indexOf("dshv_r = dir('/MATLAB Drive/**/dsh_run.m')"));
   assert.ok(install.indexOf('if isempty(dshv_h)') < install.indexOf("dshv_r = dir('/MATLAB Drive/**/dsh_run.m')"));
-  assert.equal(install.match(/DSH_RUN_VERSION=wave2-p2/g)?.length, 3, '直达路径、递归兜底和安装后都必须校验 helper 版本');
+  assert.equal(install.match(/DSH_RUN_VERSION=wave3-p3/g)?.length, 3, '直达路径、递归兜底和安装后都必须校验 helper 版本');
   assert.ok(install.includes("copyfile(dshv_source, dshv_root, 'f')"));
   assert.ok(install.includes("exist(dshv_root, 'file') == 2"));
   assert.ok(install.includes('fileread(dshv_root)'));
@@ -229,6 +237,21 @@ test('生成的 Online MATLAB 命令不包含以下划线开头的标识符', ()
   for (const command of commands) assertNoLeadingUnderscoreIdentifiers(command);
 });
 
+test('Online run builders 将 Unicode 路径编码为纯 ASCII MATLAB 表达式', () => {
+  const aliases = [{ alias: 'dsh_alias_test_0.m', originalName: '主脚本.m' }];
+  const commands = [
+    buildCodeRunCommand('主脚本.m', 'tok123', { cwd: '/MATLAB Drive/实验😀', cleanupScript: true }),
+    buildUploadRunCommand('主脚本.m', 'tok123', '/MATLAB Drive/实验😀', true),
+    buildSearchRunCommand('主脚本.m', 'tok123', false, true),
+    buildUploadRunCommand('dsh_alias_test_0.m', TOKEN, '/MATLAB Drive/实验😀', true, aliases, '主脚本.m', [], false, true),
+    buildUploadAliasCleanupCommand(aliases),
+  ];
+  for (const command of commands) {
+    assert.match(command, /^[\x20-\x7e]+$/);
+    assertNoLeadingUnderscoreIdentifiers(command);
+  }
+});
+
 test('buildCodeRunCommand：code 模式默认清理，file/run 由调用方传 false', () => {
   const cleanup = buildCodeRunCommand('dsh_code_abc.m', 'tok123', { cleanupScript: true });
   assert.ok(cleanup.includes("dsh_run(dshv_script_path, 'tok123', dshv_run_dir, true, false)"));
@@ -241,7 +264,7 @@ test('buildCodeRunCommand：code 模式默认清理，file/run 由调用方传 f
     cwd: "/MATLAB Drive/it's",
     cleanupScript: true,
   });
-  assert.ok(withCwd.startsWith("clc; cd(\"/MATLAB Drive/it's\"); "));
+  assert.ok(withCwd.startsWith("clc; cd('/MATLAB Drive/it''s'); "));
   assert.ok(withCwd.includes("dsh_run(dshv_script_path, 'tok123', dshv_run_dir, true, false)"));
 });
 

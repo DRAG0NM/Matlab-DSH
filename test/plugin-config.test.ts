@@ -93,7 +93,7 @@ test('apply()：旧调用只传 cdpPort/frame/timeoutSeconds 仍注册新工具�
   ]);
   assert.deepEqual(paramKeys(tools.get('matlab_run')!), ['code', 'persistWorkspace', 'timeoutSeconds']);
   assert.deepEqual(paramKeys(tools.get('matlab_upload_and_run')!), ['cwd', 'files', 'main', 'persistWorkspace', 'timeoutSeconds']);
-  assert.deepEqual(paramKeys(tools.get('matlab_screenshot')!), ['figure']);
+  assert.deepEqual(paramKeys(tools.get('matlab_screenshot')!), ['dpi', 'figure', 'highRes']);
   assert.deepEqual(paramKeys(tools.get('matlab_read_file')!), ['path', 'timeoutSeconds']);
   assert.deepEqual(paramKeys(tools.get('matlab_check_code')!), ['code', 'path', 'timeoutSeconds']);
   assert.deepEqual(paramKeys(tools.get('matlab_workspace')!), ['timeoutSeconds']);

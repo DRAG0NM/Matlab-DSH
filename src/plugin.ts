@@ -24,10 +24,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 
-import { isPlainAscii, randomToken } from './utils.js'
+import { hasControlCharacters, randomToken } from './utils.js'
 import { MatlabError, formatError, timeoutError } from './matlab/errors.js'
 import { looksLikeMissingHelper, parseOmittedChars, runRemote, type RunOutcome } from './matlab/run.js'
-import { captureFigures, type CaptureResult, type CapturedFigure } from './matlab/screenshot.js'
+import { captureFigures, type CaptureOptions, type CaptureResult, type CapturedFigure } from './matlab/screenshot.js'
 import { formatStatus, probeSession, type SessionState, type SessionStatus } from './matlab/status.js'
 import { readRemoteFile, type ReadRemoteResult } from './matlab/transfer.js'
 import { resolveBackend, type BackendConfig, type ResolvedBackend } from './matlab/backend.js'
@@ -107,6 +107,7 @@ export interface PluginDeps {
   runRemote?: typeof runRemote
   workspaceSnapshotPath?: typeof workspaceSnapshotPath
   readRemoteFile?: typeof readRemoteFile
+  captureFigures?: (options: CaptureOptions) => Promise<CaptureResult>
 }
 
 const textOutput = {
@@ -366,6 +367,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
   const runLocalTool = deps.runLocal ?? runLocal;
   const runRemoteTool = deps.runRemote ?? runRemote;
   const readRemoteTool = deps.readRemoteFile ?? readRemoteFile;
+  const captureFiguresTool = deps.captureFigures ?? captureFigures;
   const getWorkspaceSnapshotPath = deps.workspaceSnapshotPath ?? workspaceSnapshotPath;
   const captureLocalTool = deps.captureLocalFigures ?? captureLocalFigures;
   const readLocalTool = deps.readLocalFile ?? readLocalFile;
@@ -443,15 +445,15 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
       name: 'matlab_upload_and_run',
       description:
         'Run one local .m script together with companion data files. With backend=online the files are uploaded to the ' +
-        'user\'s MATLAB Online session (online-only rule: file names and cwd must be plain ASCII because they are typed ' +
-        'into the command window). With backend=local the files are copied into a temporary run directory and executed ' +
+        'user\'s MATLAB Online session. Unicode file names and cwd are supported through temporary ASCII upload aliases. ' +
+        'With backend=local the files are copied into a temporary run directory and executed ' +
         'by the local MATLAB/Octave engine, so non-ASCII names are allowed. In both cases the script runs with the ' +
         'uploaded/copied folder (or cwd) as the working directory, so relative paths find the data. Returns output like matlab_run.',
       parameters: {
         main: {
           type: 'string' as const,
           required: true as const,
-          description: 'Absolute local path of the .m script to run. Backend=online additionally requires a plain ASCII file name (it is typed into the command window); backend=local does not.',
+          description: 'Absolute local path of the .m script to run. Unicode names are supported by both backends.',
         },
         files: {
           type: 'array' as const,
@@ -460,7 +462,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
         },
         cwd: {
           type: 'string' as const,
-          description: 'Folder to run in instead of the script folder. online: a MATLAB Drive path that must be ASCII; local: a local directory path.',
+          description: 'Folder to run in instead of the script folder. Online accepts Unicode MATLAB Drive paths; local accepts local paths.',
         },
         timeoutSeconds: {
           type: 'number' as const,
@@ -483,35 +485,19 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
         if (!mainName.toLowerCase().endsWith('.m')) {
           throw uploadFailed(`main 必须是 .m 脚本：${mainName}`, '传一个本地 .m 文件路径。')
         }
-        // 先解析后端：纯 ASCII 只是 online 的浏览器键盘限制，local 不需要。
         let resolved: ResolvedBackend
         try {
           resolved = await resolveBackendForCall()
         } catch (error) {
           throw new Error(formatError(error))
         }
-        const online = resolved.kind === 'online'
-        if (online && !isPlainAscii(mainName)) {
-          throw uploadFailed(
-            `脚本文件名必须纯 ASCII（命令行走键盘逐字符输入）：${mainName}`,
-            '把本地脚本改成 ASCII 文件名后重试。',
-          )
-        }
-        // cwd 会被逐字符敲进命令行（与 run.ts 的规则一致），非 ASCII 会变成非法字符。
-        if (online && args.cwd && !isPlainAscii(args.cwd)) {
-          throw uploadFailed(
-            `cwd 含非 ASCII 字符，无法逐字符敲进 MATLAB 命令行：${args.cwd}`,
-            '传纯 ASCII 的 MATLAB 文件夹路径（例如 /MATLAB Drive/work），或省略 cwd 让脚本在上传目录里运行。',
-          )
+        if (hasControlCharacters(mainPath) || hasControlCharacters(mainName) || (args.cwd && hasControlCharacters(args.cwd))) {
+          throw uploadFailed('脚本名或 cwd 包含控制字符。', '移除路径中的换行或控制字符后重试。')
         }
         for (const file of args.files ?? []) {
           const name = basename(file)
-          // 先校验文件名再 stat：非 ASCII 文件名即使存在也无法在命令行里引用。
-          if (online && !isPlainAscii(name)) {
-            throw uploadFailed(
-              `要上传的文件名必须纯 ASCII（命令行走键盘逐字符输入）：${name}`,
-              '把文件改成 ASCII 文件名后重试。',
-            )
+          if (hasControlCharacters(name) || hasControlCharacters(file)) {
+            throw uploadFailed(`要上传的文件路径包含控制字符：${file}`, '移除文件路径中的换行或控制字符后重试。')
           }
           try {
             await stat(file)
@@ -546,8 +532,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
                 timeoutMs,
                 cwd: args.cwd ?? null,
                 quiet: true,
-                // file 模式永远不清理：这里传入的 .m 可能是用户自己的文件。
-                cleanupTempScripts: false,
+                cleanupTempScripts: cfg.cleanupTempScripts,
                 persistWorkspace: args.persistWorkspace ?? cfg.persistWorkspace,
                 signal: exec?.signal,
               },
@@ -574,7 +559,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
         },
         path: {
           type: 'string' as const,
-          description: 'Path to an existing .m file. Local accepts local paths. Online accepts an ASCII MATLAB Drive path.',
+          description: 'Path to an existing .m file. Local accepts local paths. Online accepts MATLAB Drive paths, including Unicode.',
         },
         timeoutSeconds: {
           type: 'number' as const,
@@ -639,8 +624,8 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
               await rm(resultPath, { force: true }).catch(() => {});
             }
           } else {
-            if (!tempPath && !isPlainAscii(targetPath)) {
-              throw new MatlabError('input-failed', `Online 路径必须为纯 ASCII：${targetPath}`, '使用纯 ASCII 的 MATLAB Drive 路径。');
+            if (hasControlCharacters(targetPath)) {
+              throw new MatlabError('input-failed', 'Online 检查路径不能包含控制字符。', '移除路径中的换行或控制字符后重试。');
             }
             const token = randomToken();
             const command = tempPath
@@ -897,15 +882,25 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
 
   ctx.tools.register(
     defineTool({
-      name: 'matlab_screenshot',      description:
+      name: 'matlab_screenshot',
+      description:
         'Capture the figure windows produced by the last run as PNG images and return them with the result, so plots and ' +
-        'waveforms can be inspected directly. online exports each figure\'s on-screen canvas at device-pixel resolution; ' +
+        'waveforms can be inspected directly. Default mode reads the on-screen canvas at device-pixel resolution; ' +
+        'Online highRes mode exports report PNGs from MATLAB at the requested DPI. ' +
         'local reads the PNGs the driver exported from MATLAB/Octave. Call this after code that draws figures. The .png ' +
         'files are also written to disk (screenshot folder for online, the local run directory) and listed in the result.',
       parameters: {
         figure: {
           type: 'integer' as const,
-          description: '1-based index of a single figure window (in tab order). Omit to capture all open figures (up to 4).',
+          description: '1-based figure index. Online canvas uses tab order; report export and local use figure number order. Omit to capture up to 4 figures.',
+        },
+        highRes: {
+          type: 'boolean' as const,
+          description: 'Request report PNGs. Online exports through MATLAB; local reuses the last batch PNGs. Defaults to true when dpi is provided, otherwise false.',
+        },
+        dpi: {
+          type: 'number' as const,
+          description: 'Report image resolution from 72 to 600 dpi, default 300. Ignored for export when highRes is explicitly false.',
         },
       },
       output: {
@@ -960,14 +955,20 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
         },
       },
       async execute(args, exec?: ToolRunContext) {
+        const highRes = args.highRes ?? (args.dpi !== undefined);
+        if (args.dpi !== undefined && (!Number.isFinite(args.dpi) || args.dpi < 72 || args.dpi > 600)) {
+          throw new Error(formatError(new MatlabError('input-failed', 'dpi 必须在 72 到 600 之间。', '传入 72–600 的数值或省略 dpi。')));
+        }
         let captured: CaptureResult
         try {
           const resolved = await resolveBackendForCall();
           captured =
             resolved.kind === 'local'
-              ? await captureLocalTool({ figure: args.figure ?? null, signal: exec?.signal })
-              : await captureFigures({
+              ? await captureLocalTool({ figure: args.figure ?? null, highRes, dpi: args.dpi, signal: exec?.signal })
+              : await captureFiguresTool({
                   figure: args.figure ?? null,
+                  highRes,
+                  dpi: args.dpi,
                   connection,
                   signal: exec?.signal,
                 });
@@ -1007,7 +1008,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
       name: 'matlab_read_file',
       description:
         'Read one file back to the local machine. Use it to retrieve data a run produced (CSV/JSON/text/LOG). online ' +
-        'reads from MATLAB Drive through the command window (path must be plain ASCII, single file up to 256KB); local ' +
+        'reads from MATLAB Drive through the command window (Unicode paths supported, single file up to 256KB); local ' +
         'reads the local file directly (absolute path, or relative to the last run folder), and non-ASCII paths are ' +
         'allowed. UTF-8 text is returned inline (long text truncated with a note); non-text bytes are saved locally and ' +
         'only the path is returned.',
@@ -1015,7 +1016,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
         path: {
           type: 'string' as const,
           required: true as const,
-          description: 'online: path in MATLAB Drive (absolute or relative), must be ASCII. local: local file path (absolute, or relative to the last run folder; non-ASCII allowed).',
+          description: 'Online: absolute or relative MATLAB Drive path. Local: absolute path or relative to the last run folder. Both accept Unicode.',
         },
         timeoutSeconds: {
           type: 'number' as const,
@@ -1049,7 +1050,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
           result =
             resolved.kind === 'local'
               ? await readLocalTool(args.path, { signal: exec?.signal })
-              : await readRemoteFile({
+              : await readRemoteTool({
                   remotePath: args.path,
                   connection,
                   timeoutMs,

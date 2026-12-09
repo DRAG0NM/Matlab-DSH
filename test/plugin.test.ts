@@ -212,30 +212,26 @@ test('matlab_upload_and_run：参数、渲染与本地校验错误', async () =>
   await assert.rejects(() => tool.execute({ main: 'README.md' }, {}), /\[upload-failed\].*必须是 \.m 脚本/);
 });
 
-test('matlab_upload_and_run：cwd 与文件名非 ASCII 在校验阶段拒绝', async (t) => {
-  const tool = registerTools().get('matlab_upload_and_run');
-  assert.ok(tool);
+test('matlab_upload_and_run：Online Unicode file names and cwd are accepted', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-plugin-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
   const nonAsciiScript = join(dir, '实验.m');
   await writeFile(nonAsciiScript, 'disp(1)', 'utf8');
-  await assert.rejects(
-    () => tool.execute({ main: nonAsciiScript }, {}),
-    /\[upload-failed\].*脚本文件名必须纯 ASCII/,
-  );
-
   const nonAsciiData = join(dir, '数据.csv');
   await writeFile(nonAsciiData, 'a,b', 'utf8');
-  await assert.rejects(
-    () => tool.execute({ main: 'matlab/dsh_run.m', files: [nonAsciiData] }, {}),
-    /\[upload-failed\].*要上传的文件名必须纯 ASCII/,
-  );
-
-  await assert.rejects(
-    () => tool.execute({ main: 'matlab/dsh_run.m', cwd: '/MATLAB Drive/实验1' }, {}),
-    /\[upload-failed\].*cwd 含非 ASCII/,
-  );
+  const received: RunOptions[] = [];
+  const tools = registerTools({ backend: 'online' }, {
+    resolveBackend: async () => ({ kind: 'online' }),
+    runRemote: (async (options: RunOptions) => {
+      received.push(options);
+      return { kind: 'ok', output: 'done', logName: null, fullChars: 4 };
+    }) as NonNullable<PluginDeps['runRemote']>,
+  });
+  const tool = tools.get('matlab_upload_and_run')!;
+  assert.equal(await tool.execute({ main: nonAsciiScript, files: [nonAsciiData], cwd: '/MATLAB Drive/实验1' }, {}), 'done');
+  assert.deepEqual(received[0].uploadFiles, [nonAsciiData]);
+  assert.equal(received[0].cwd, '/MATLAB Drive/实验1');
 });
 
 test('sanitizeOutput：过滤 [dsh_run] 元数据并清理中英文 link 噪声', () => {
@@ -301,10 +297,26 @@ test('matlab_read_file：参数与「路径 + 内容」渲染', () => {
   assert.match(blocks[0].text ?? '', /a,b/);
 });
 
-test('matlab_screenshot：文本 + 图片块渲染，参数只有 figure', () => {
+test('matlab_read_file：Online Unicode 路径保留原始本地文件名', async () => {
+  let requestedPath = '';
+  const tools = registerTools({ backend: 'online' }, {
+    resolveBackend: async () => ({ kind: 'online' }),
+    readRemoteFile: (async (options) => {
+      requestedPath = options.remotePath;
+      return { data: Buffer.from('a,b\n1,2\n'), attempts: 1, savedPath: 'C:/shots/结果.csv' };
+    }) as NonNullable<PluginDeps['readRemoteFile']>,
+  });
+  const value = await tools.get('matlab_read_file')!.execute({ path: '/MATLAB Drive/实验/结果.csv' }, {}) as { remotePath: string; savedPath: string; text: string };
+  assert.equal(requestedPath, '/MATLAB Drive/实验/结果.csv');
+  assert.equal(value.remotePath, '/MATLAB Drive/实验/结果.csv');
+  assert.equal(value.savedPath, 'C:/shots/结果.csv');
+  assert.equal(value.text, 'a,b\n1,2\n');
+});
+
+test('matlab_screenshot：文本 + 图片块渲染，保留 figure 并增加分辨率参数', () => {
   const tool = registerTools().get('matlab_screenshot');
   assert.ok(tool);
-  assert.deepEqual(paramKeys(tool), ['figure']);
+  assert.deepEqual(paramKeys(tool), ['dpi', 'figure', 'highRes']);
   const blocks = tool.output.render(
     {},
     {
@@ -320,4 +332,9 @@ test('matlab_screenshot：文本 + 图片块渲染，参数只有 figure', () =>
   assert.equal(blocks[0].type, 'text');
   assert.match(blocks[0].text ?? '', /Figure 1/);
   assert.equal(blocks.length, 1, '没有附件时只有文本块');
+});
+
+test('matlab_screenshot：dpi 范围校验在连接后端前完成', async () => {
+  const tool = registerTools().get('matlab_screenshot')!;
+  await assert.rejects(() => tool.execute({ dpi: 700 }, {}), /dpi 必须在 72 到 600 之间/);
 });

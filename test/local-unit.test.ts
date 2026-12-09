@@ -284,6 +284,12 @@ test('captureLocalFigures：默认最多 4 张并给出与 online 一致的提�
   assert.match(captured.note, /共有 6 个图窗/);
 });
 
+test('captureLocalFigures：高 DPI 请求如实提示上次批处理实际导出分辨率', async () => {
+  const captured = await captureLocalFigures({ highRes: true, dpi: 300, run: { ...record(FIGURES), exportDpi: 150 } });
+  assert.match(captured.note, /以 150 dpi 导出/);
+  assert.match(captured.note, /exportgraphics/);
+});
+
 test('probeLocalSession：deep 解析注入的固定输出（MATLAB）', async () => {
   const status = await probeLocalSession(MATLAB, {
     deep: true,

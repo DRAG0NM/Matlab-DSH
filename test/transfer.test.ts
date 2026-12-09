@@ -62,6 +62,22 @@ test('buildReadCommand：按最新副本定位 helper，路径里的单引号被
   assert.ok(command.includes("dsh_readfile_x('it''s/a.csv', 'tok1', 256, 0.18, 1024)"));
 });
 
+test('buildReadCommand：Unicode 远程路径编码为纯 ASCII MATLAB 命令', () => {
+  const command = buildReadCommand('dsh_readfile_x', '数据/结果😀.csv', 'tok1', {
+    maxBytes: 1024,
+    blockBytes: 480,
+    pauseSeconds: 0.08,
+  });
+  assert.match(command, /^[\x20-\x7e]+$/);
+  assert.doesNotMatch(command.replace(/'(?:[^']|'')*'/g, ''), /(?:^|[^A-Za-z0-9_])_[A-Za-z0-9_]*/);
+  assert.ok(command.includes('char(['));
+  assert.ok(command.includes('dsh_readfile_x(char(['));
+});
+
+test('safeLocalName：保留 Unicode 文件名的可读字符', () => {
+  assert.equal(safeLocalName('/MATLAB Drive/结果😀.csv'), '结果😀.csv');
+});
+
 test('buildReadHelperCleanupCommand：按精确函数名删除本次 helper', () => {
   const command = buildReadHelperCleanupCommand('dsh_readfile_ab12cd');
   assert.equal(command, "p = which('dsh_readfile_ab12cd'); if ~isempty(p), delete(p); end");

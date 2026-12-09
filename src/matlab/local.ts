@@ -21,7 +21,7 @@ import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, 
 import { homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, posix, resolve, win32 } from 'node:path';
 
-import { abortError, randomToken, throwIfAborted } from '../utils.js';
+import { abortError, parsePngSize, randomToken, throwIfAborted } from '../utils.js';
 import { MatlabError, timeoutError } from './errors.js';
 import { captureLimitNote, type CaptureResult } from './screenshot.js';
 import type { SessionEngineInfo, SessionStatus } from './status.js';
@@ -362,6 +362,8 @@ export interface LocalRunRecord {
   cwd: string | null;
   figures: LocalFigure[];
   engine: LocalEngine;
+  /** Resolution used by the one-shot batch driver, if known. */
+  exportDpi?: number;
 }
 
 /** 运行参数。 */
@@ -437,6 +439,7 @@ export function getLastLocalRun(): LocalRunRecord | null {
 /** 单次返回给模型的正文上限，与 online 的 .log 截断提示保持一致。 */
 const MAX_RETURN_CHARS = 20000;
 const DEFAULT_MAX_READ_BYTES = 256 * 1024;
+const LOCAL_EXPORT_DPI = 150;
 const PROBE_TIMEOUT_MS = 30_000;
 
 /** MATLAB 单引号字符串转义。 */
@@ -533,12 +536,12 @@ function buildDriverScript(
     "    png = fullfile(artifactDir, sprintf('fig_%d.png', n));",
     '    try',
     "      if exist('OCTAVE_VERSION', 'builtin')",
-    "        print(fig, png, '-dpng', '-r150');",
+    `        print(fig, png, '-dpng', '-r${LOCAL_EXPORT_DPI}');`,
     '      else',
     '        try',
-    "          exportgraphics(fig, png, 'Resolution', 150);",
+    `          exportgraphics(fig, png, 'Resolution', ${LOCAL_EXPORT_DPI});`,
     '        catch',
-    "          print(fig, png, '-dpng', '-r150');",
+    `          print(fig, png, '-dpng', '-r${LOCAL_EXPORT_DPI}');`,
     '        end',
     '      end',
     '    catch',
@@ -660,12 +663,7 @@ export function truncateLocalOutput(full: string): string {
   return `[dsh_run] 已省略前面 ${omitted} 字符\n${full.slice(-MAX_RETURN_CHARS)}`;
 }
 
-/** 解析 PNG 头里的宽高（bytes 16..23，大端）。非法文件返回 0x0。 */
-export function parsePngSize(data: Buffer): { width: number; height: number } {
-  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  if (data.length < 24 || !data.subarray(0, 8).equals(signature)) return { width: 0, height: 0 };
-  return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
-}
+export { parsePngSize };
 
 /** 扫描 artifacts 目录里的 fig_*.png，读 PNG 头得到宽高。 */
 async function readFigures(artifactsDir: string): Promise<LocalFigure[]> {
@@ -1042,6 +1040,7 @@ async function runLocalInternal(
         cwd: options.cwd && options.cwd.length > 0 ? options.cwd : null,
         figures,
         engine: options.engine,
+        exportDpi: LOCAL_EXPORT_DPI,
       };
     } else if (!options.transient) {
       await rm(workdir, { recursive: true, force: true }).catch(() => {});
@@ -1077,6 +1076,8 @@ export async function runLocal(options: LocalRunOptions, deps: LocalRunDeps = {}
 export interface CaptureLocalOptions {
   figure?: number | null;
   maxFigures?: number;
+  highRes?: boolean;
+  dpi?: number;
   signal?: AbortSignal;
   /** 测试注入：默认使用上一次运行记录。 */
   run?: LocalRunRecord | null;
@@ -1117,7 +1118,14 @@ export async function captureLocalFigures(options: CaptureLocalOptions = {}): Pr
   } else {
     selected = run.figures.slice(0, maxFigures);
   }
-  const note = explicitSelection ? '' : captureLimitNote(total, selected.length);
+  const notes = [explicitSelection ? '' : captureLimitNote(total, selected.length)];
+  const highRes = options.highRes ?? (options.dpi !== undefined);
+  const requestedDpi = Math.max(72, Math.min(600, Math.round(options.dpi ?? 300)));
+  const exportedDpi = run.exportDpi ?? LOCAL_EXPORT_DPI;
+  if (highRes && exportedDpi < requestedDpi) {
+    notes.push(`本地批处理模式下图形在 matlab_run 结束时以 ${exportedDpi} dpi 导出；若需更高 DPI 请在脚本内调用 exportgraphics(..., 'Resolution', ${requestedDpi})。`);
+  }
+  const note = notes.filter(Boolean).join('\n');
   return { figures: selected.map((figure) => ({ ...figure })), total, note };
 }
 

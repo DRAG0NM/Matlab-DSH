@@ -44,3 +44,26 @@ export function randomToken(): string {
 export function isPlainAscii(text: string): boolean {
   return /^[\x20-\x7e]+$/.test(text);
 }
+
+/** Build an ASCII-only MATLAB character expression for a printable path or name. */
+export function toMatlabCharExpr(text: string): string {
+  if (hasControlCharacters(text)) {
+    throw new Error('MATLAB 字符串不能包含 NUL 或控制字符。');
+  }
+  if (text.length === 0) return "''";
+  if (isPlainAscii(text)) return `'${text.replace(/'/g, "''")}'`;
+  const codeUnits = Array.from({ length: text.length }, (_, index) => text.charCodeAt(index));
+  return `char([${codeUnits.join(' ')}])`;
+}
+
+/** Reject NUL and control characters before using user text as a MATLAB path. */
+export function hasControlCharacters(text: string): boolean {
+  return /[\x00-\x1f\x7f]/.test(text);
+}
+
+/** Parse the PNG signature and dimensions, returning 0×0 for an invalid header. */
+export function parsePngSize(data: Buffer): { width: number; height: number } {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (data.length < 24 || !data.subarray(0, 8).equals(signature)) return { width: 0, height: 0 };
+  return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+}

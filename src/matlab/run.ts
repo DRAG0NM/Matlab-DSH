@@ -23,12 +23,12 @@
 //
 // 退出码由 CLI 决定：0 成功；1 失败/超时；2 参数错误。
 
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { isPlainAscii, randomToken, sleep, throwIfAborted } from '../utils.js';
+import { hasControlCharacters, isPlainAscii, randomToken, sleep, throwIfAborted, toMatlabCharExpr } from '../utils.js';
 import type { Cdp } from '../cdp/client.js';
 import { MatlabError } from './errors.js';
 import {
@@ -165,7 +165,7 @@ export function extractSentinelOutput(windowText: string, begin: string, end: st
  * 窗口里只显示末尾若干行，N 大于窗口字数时说明输出被截断。
  */
 export function parseRunMarker(text: string): { logName: string | null; fullChars: number | null } {
-  const match = /\[dsh_run\]\s*完整输出已写入\s+(\S+)\s*（\s*(\d+)\s*字符(?:，已省略前面\s*\d+\s*字符)?）/.exec(text);
+  const match = /\[dsh_run\][ \t]*完整输出已写入[ \t]+([^\r\n]+?)[ \t]*（\s*(\d+)\s*字符(?:，已省略前面\s*\d+\s*字符)?）/.exec(text);
   if (!match) return { logName: null, fullChars: null };
   return { logName: match[1], fullChars: Number(match[2]) };
 }
@@ -197,14 +197,19 @@ export function looksLikeMissingUpload(output: string, scriptName: string): bool
 }
 
 /** 构造「从任意目录找回上传文件并执行」的自愈命令。 */
-export function buildSearchRunCommand(scriptName: string, token: string, cleanupScript = false, persistBase = false): string {
-  const escaped = scriptName.replace(/'/g, "''");
+export function buildSearchRunCommand(
+  scriptName: string,
+  token: string,
+  cleanupScript = false,
+  persistBase = false,
+): string {
+  const scriptExpr = toMatlabCharExpr(scriptName);
   const command = [
     'clc',
-    `f = [dir('**/${escaped}'); dir('/MATLAB Drive/**/${escaped}')]`,
+    `f = [dir(${toMatlabCharExpr(`**/${scriptName}`)}); dir(${toMatlabCharExpr(`/MATLAB Drive/**/${scriptName}`)})]`,
     `if ~isempty(f), addpath(f(1).folder, '-begin'); end`,
-    `dshv_script_path = '${escaped}'`,
-    `if ~isempty(f), dshv_script_path = fullfile(f(1).folder, '${escaped}'); end`,
+    `dshv_script_path = ${scriptExpr}`,
+    `if ~isempty(f), dshv_script_path = fullfile(f(1).folder, ${scriptExpr}); end`,
   ];
   command.push(
     ...helperVersionGate(
@@ -214,6 +219,26 @@ export function buildSearchRunCommand(scriptName: string, token: string, cleanup
     'clear dshv_script_path',
   );
   return command.join('; ');
+}
+
+export interface UploadAlias {
+  alias: string;
+  originalName: string;
+}
+
+export function buildUploadAliasCleanupCommand(aliases: readonly UploadAlias[]): string {
+  const suffix = randomToken();
+  const found = `dshv_alias_found_${suffix}`;
+  const index = `dshv_alias_index_${suffix}`;
+  const lines: string[] = [];
+  for (const { alias } of aliases) {
+    const expr = toMatlabCharExpr(alias);
+    lines.push(`${found} = dir(${expr})`);
+    lines.push(`if isempty(${found}), ${found} = dir(${toMatlabCharExpr(`/MATLAB Drive/**/${alias}`)}); end`);
+    lines.push(`for ${index} = 1:numel(${found}), if ~${found}(${index}).isdir, delete(fullfile(${found}(${index}).folder, ${found}(${index}).name)); end; end`);
+  }
+  lines.push(`clear ${found} ${index}`);
+  return lines.join('; ');
 }
 
 /**
@@ -227,13 +252,13 @@ export function buildCodeRunCommand(
   token: string,
   options: { cwd?: string | null; cleanupScript?: boolean; persistBase?: boolean } = {},
 ): string {
-  const escaped = scriptName.replace(/'/g, "''");
   const command = ['clc'];
-  if (options.cwd) command.push(`cd(${JSON.stringify(options.cwd)})`);
+  const scriptExpr = toMatlabCharExpr(scriptName);
+  if (options.cwd) command.push(`cd(${toMatlabCharExpr(options.cwd)})`);
   command.push(
     'dshv_run_dir = pwd',
-    `dshv_script_path = which('${escaped}')`,
-    `if isempty(dshv_script_path), dshv_script_info = dir('${escaped}'); if ~isempty(dshv_script_info), dshv_script_path = fullfile(dshv_script_info(1).folder, dshv_script_info(1).name); else, dshv_script_path = '${escaped}'; end, end`,
+    `dshv_script_path = which(${scriptExpr})`,
+    `if isempty(dshv_script_path), dshv_script_info = dir(${scriptExpr}); if ~isempty(dshv_script_info), dshv_script_path = fullfile(dshv_script_info(1).folder, dshv_script_info(1).name); else, dshv_script_path = ${scriptExpr}; end, end`,
     ...helperVersionGate(
       token,
       `dsh_run(dshv_script_path, '${token}', dshv_run_dir, ${options.cleanupScript === true ? 'true' : 'false'}, ${options.persistBase === true ? 'true' : 'false'})`,
@@ -263,7 +288,8 @@ export function looksLikeMissingHelper(output: string): boolean {
  * 脚本，找不到就打印这个标记并补一个结束哨兵，避免驱动器干等超时。
  */
 export const UPLOAD_MISS_MARKER = 'DSH-UPLOAD-MISS';
-export const RUN_HELPER_VERSION = 'wave2-p2';
+const ALIAS_RESTORE_FAILED = 'DSH-ALIAS-RESTORE-FAILED';
+export const RUN_HELPER_VERSION = 'wave3-p3';
 export const RUN_HELPER_VERSION_MARKER = `% DSH_RUN_VERSION=${RUN_HELPER_VERSION}`;
 
 const runHelperCache = new Set<string>();
@@ -304,9 +330,9 @@ function helperVersionGate(token: string, invocation: string): string[] {
     'try',
     "cd('/MATLAB Drive')",
     invocation,
-    'cd(dshv_orig_pwd)',
+    "if exist('dshv_orig_pwd', 'var'), cd(dshv_orig_pwd); end",
     'catch dshv_run_error',
-    'cd(dshv_orig_pwd)',
+    "if exist('dshv_orig_pwd', 'var'), cd(dshv_orig_pwd); end",
     'rethrow(dshv_run_error)',
     'end',
     'else',
@@ -448,21 +474,62 @@ async function installRunHelper(
  * 与 Files 面板落点目录在不同分支时误报失踪。用 mtime 选最新副本，防止
  * 同名旧副本干扰；临时 cd 是为了让脚本用相对路径访问同目录的数据文件。
  */
-export function buildUploadRunCommand(scriptName: string, token: string, cwd?: string | null, persistBase = false): string {
-  const escaped = scriptName.replace(/'/g, "''");
+export function buildUploadRunCommand(
+  scriptName: string,
+  token: string,
+  cwd?: string | null,
+  persistBase = false,
+  uploadAliases: readonly UploadAlias[] = [],
+  originalScriptName = scriptName,
+  companionNames: readonly string[] = [],
+  cleanupScript = false,
+  cleanupAliases = false,
+): string {
   const endMark = `['<<<DSH',':E:','${token}','>>>']`;
-  const runDir = cwd ? `'${cwd.replace(/'/g, "''")}'` : 'f(i).folder';
+  const runDir = cwd ? toMatlabCharExpr(cwd) : 'f(i).folder';
+  const persist = persistBase ? 'true' : 'false';
+  const normalRun = `dsh_run(fullfile(f(i).folder, ${toMatlabCharExpr(scriptName)}), '${token}', ${runDir}, false, ${persist})`;
+  const stagedNames = [scriptName, ...companionNames];
+  const copyToRunDir = (from: string, to: string) =>
+    `copyfile(fullfile(f(i).folder, ${toMatlabCharExpr(from)}), fullfile(dshv_alias_run_dir, ${toMatlabCharExpr(to)}), 'f')`;
+  const aliasPaths = cleanupAliases ? uploadAliases.flatMap(({ alias }) => [
+    `fullfile(f(i).folder, ${toMatlabCharExpr(alias)})`,
+    `fullfile(dshv_alias_run_dir, ${toMatlabCharExpr(alias)})`,
+  ]) : [];
+  if (cleanupScript) aliasPaths.push(`fullfile(f(i).folder, ${toMatlabCharExpr(scriptName)})`);
+  const aliasRun = [
+    'dshv_alias_ready = true',
+    'try',
+    `dshv_alias_run_dir = ${runDir}`,
+    ...(cwd ? [
+      "if ~startsWith(dshv_alias_run_dir, '/'), dshv_alias_run_dir = fullfile(dshv_orig_pwd, dshv_alias_run_dir); end",
+      'cd(dshv_alias_run_dir)',
+      'dshv_alias_run_dir = pwd',
+      "cd('/MATLAB Drive')",
+      `if ~strcmp(f(i).folder, dshv_alias_run_dir), ${stagedNames.map((name) => copyToRunDir(name, name)).join('; ')}; end`,
+    ] : []),
+    ...uploadAliases.map(({ alias, originalName }) => copyToRunDir(alias, originalName)),
+    'catch',
+    'dshv_alias_ready = false',
+    `fprintf('${ALIAS_RESTORE_FAILED}\\n')`,
+    `fprintf('%s\\n', ${endMark})`,
+    'end',
+    'if dshv_alias_ready',
+    `dsh_run(fullfile(dshv_alias_run_dir, ${toMatlabCharExpr(scriptName)}), '${token}', dshv_alias_run_dir, ${cleanupScript ? 'true' : 'false'}, ${persist}, ${toMatlabCharExpr(originalScriptName)}, {${aliasPaths.join(', ')}}, dshv_orig_pwd)`,
+    'end',
+    'clear dshv_alias_run_dir dshv_alias_ready',
+  ];
   const command = [
     'clc',
-    `f = dir('**/${escaped}')`,
-    `if isempty(f), f = dir('/MATLAB Drive/**/${escaped}'); end`,
+    `f = dir(${toMatlabCharExpr(`**/${scriptName}`)})`,
+    `if isempty(f), f = dir(${toMatlabCharExpr(`/MATLAB Drive/**/${scriptName}`)}); end`,
     'if isempty(f)',
     `fprintf('${UPLOAD_MISS_MARKER}\\n')`,
     `fprintf('%s\\n', ${endMark})`,
     'else',
     '[~, i] = max([f.datenum])',
     `addpath(f(i).folder, '-begin')`,
-    ...helperVersionGate(token, `dsh_run(fullfile(f(i).folder, '${escaped}'), '${token}', ${runDir}, false, ${persistBase ? 'true' : 'false'})`),
+    ...helperVersionGate(token, uploadAliases.length ? aliasRun.join('; ') : normalRun),
     'end',
   ];
   return command.join('; ');
@@ -672,12 +739,15 @@ export async function runRemote(
   if (value === null) throw new Error('missing value for --' + mode);
   const signal = options.signal ?? connection.signal;
   throwIfAborted(signal);
-  if (options.cwd && !isPlainAscii(options.cwd)) {
+  if (options.cwd && hasControlCharacters(options.cwd)) {
     throw new MatlabError(
       'input-failed',
-      `cwd 含非 ASCII 字符，无法逐字符敲进 MATLAB 命令行：${options.cwd}`,
-      '请传纯 ASCII 路径（例如 /MATLAB Drive/work），或先在代码里 cd。',
+      `cwd 包含控制字符：${options.cwd}`,
+      '移除路径中的换行或控制字符后重试。',
     );
+  }
+  if (mode !== 'code' && mode !== 'raw' && (!value || hasControlCharacters(value))) {
+    throw new MatlabError('input-failed', '路径不能为空或包含控制字符。', '检查路径后重试。');
   }
 
   const session = await (deps.openSession ?? openOnlineSession)({ ...connection, signal });
@@ -700,6 +770,7 @@ export async function runRemote(
     }
   };
   let tempScriptPath: string | null = null;
+  let tempUploadDir: string | null = null;
   try {
     const ctx = await ensureIde(session, signal);
     ctxId = ctx.id;
@@ -736,9 +807,9 @@ export async function runRemote(
     // 单独成一个模式的原因：上传目标跟随当前文件夹，如果在同一条命令里先 cd
     // 再 run，脚本就被传到了旧文件夹，run 必然找不到。
     if (mode === 'cd') {
-      const target = value.replace(/'/g, "''");
+      const target = toMatlabCharExpr(value);
       await focusWithRefresh();
-      await typeAndVerify(cdp, ctxId, `clc; cd('${target}'); fprintf('PWD=<%s>\\n', pwd)`, 2, signal, refreshContext);
+      await typeAndVerify(cdp, ctxId, `clc; cd(${target}); fprintf('PWD=<%s>\\n', pwd)`, 2, signal, refreshContext);
       await cdp.press('Enter', signal);
       await sleep(2500, signal);
       let text: unknown;
@@ -764,6 +835,7 @@ export async function runRemote(
     // 1) 准备要运行的脚本
     let scriptPath: string | null = null;
     let scriptName: string;
+    let originalScriptName: string | null = null;
     if (mode === 'run') {
       // 脚本已在 Drive 里，只在版本门禁发现缺失时补传 helper。
       scriptName = value;
@@ -772,6 +844,7 @@ export async function runRemote(
       if (!buf.length) throw new Error('empty script: ' + value);
       scriptPath = value;
       scriptName = basename(value);
+      originalScriptName = scriptName;
     } else {
       tempScriptPath = join(tmpdir(), 'dsh_code_' + randomToken() + '.m');
       await writeFile(tempScriptPath, value, 'utf8');
@@ -783,11 +856,31 @@ export async function runRemote(
     // helper 的绝对路径：源码在 src/matlab/run.ts、产物在 lib/matlab/run.js，
     // 两者相对仓库根都相差两级目录，所以同一个相对路径在两种布局下都成立。
     const helperPath = deps.helperPath ?? fileURLToPath(new URL('../../matlab/dsh_run.m', import.meta.url));
-    const uploadList = [
-      ...(options.uploadFiles ?? []),
-      ...(scriptPath ? [scriptPath] : []),
-    ];
-    const files = [...new Set(uploadList)];
+    const uploadList = [...new Set([...(options.uploadFiles ?? []), ...(scriptPath ? [scriptPath] : [])])];
+    const uploadAliases: UploadAlias[] = [];
+    const uploadToken = randomToken();
+    const localUploads: string[] = [];
+    for (let index = 0; index < uploadList.length; index += 1) {
+      const localPath = uploadList[index];
+      const originalName = basename(localPath);
+      if (hasControlCharacters(localPath)) {
+        throw new MatlabError('input-failed', `上传文件名包含控制字符：${originalName}`, '移除文件名中的换行或控制字符后重试。');
+      }
+      if (isPlainAscii(originalName)) {
+        localUploads.push(localPath);
+        continue;
+      }
+      if (!tempUploadDir) tempUploadDir = await mkdtemp(join(tmpdir(), 'dsh-upload-'));
+      const extension = extname(originalName);
+      const safeExtension = /^[.][A-Za-z0-9]+$/.test(extension) ? extension : '';
+      const alias = `dsh_alias_${uploadToken}_${index}${safeExtension}`;
+      const aliasPath = join(tempUploadDir, alias);
+      await copyFile(localPath, aliasPath);
+      localUploads.push(aliasPath);
+      uploadAliases.push({ alias, originalName });
+      if (mode === 'file' && localPath === scriptPath) scriptName = alias;
+    }
+    const files = localUploads;
     if (files.length > 0) {
       let uploadContextId = ctxId;
       try {
@@ -808,11 +901,35 @@ export async function runRemote(
     const ideUrl = await (deps.readIdeUrl ?? readIdeUrl)(session, signal);
     const helperKey = helperCacheKey(connection, session, ideUrl);
     const helperWasCached = runHelperCache.has(helperKey);
+    const cleanupUploadAliases = async (): Promise<void> => {
+      if (!uploadAliases.length || options.cleanupTempScripts === false) return;
+      const cleanupToken = randomToken();
+      try {
+        await focusWithRefresh();
+        await typeAndVerify(cdp, ctxId, buildRawCommand(cleanupToken, buildUploadAliasCleanupCommand(uploadAliases)), 1, signal, refreshContext);
+        await cdp.press('Enter', signal);
+        await waitForSentinels(cdp, ctxId, cleanupToken, 5000, signal, refreshContext);
+      } catch {
+        throwIfAborted(signal);
+        // Alias files are temporary conveniences. A MATLAB Drive cleanup miss does not
+        // invalidate an already completed run.
+      }
+    };
     const executeUploadedScript = async (): Promise<SentinelWaitResult> => {
       const token = randomToken();
       const command =
-        mode === 'file'
-      ? buildUploadRunCommand(scriptName, token, options.cwd, options.persistWorkspace === true)
+        mode === 'file' || uploadAliases.length > 0
+          ? buildUploadRunCommand(
+              scriptName,
+              token,
+              options.cwd,
+              options.persistWorkspace === true,
+              uploadAliases,
+              originalScriptName ?? scriptName,
+              uploadList.filter((path) => path !== scriptPath && isPlainAscii(basename(path))).map((path) => basename(path)),
+              mode === 'code' && options.cleanupTempScripts !== false,
+              options.cleanupTempScripts !== false,
+            )
           : buildCodeRunCommand(scriptName, token, {
               cwd: options.cwd,
               cleanupScript: mode === 'code' && options.cleanupTempScripts !== false,
@@ -851,15 +968,16 @@ export async function runRemote(
         );
       }
       // 文件模式自带检索：找不到脚本时命令会打印标记 + 结束哨兵，直接给出可行动错误。
-      if (mode === 'file' && result.output.includes(UPLOAD_MISS_MARKER)) {
+      if (result.output.split(/\r?\n/).some((line) => line.trim() === ALIAS_RESTORE_FAILED || line.trim() === UPLOAD_MISS_MARKER)) {
+        await cleanupUploadAliases();
         throw new MatlabError(
           'upload-failed',
-          `上传的脚本没有出现在 MATLAB 能找到的位置：${scriptName}`,
+          `MATLAB 未能定位上传文件或在运行目录恢复原文件名：${originalScriptName ?? scriptName}`,
           '刷新 MATLAB Online 页面并重新进入 IDE 后重试。',
         );
       }
       // 上传落点与 pwd 漂移时脚本会「未找到」：用检索方式自愈一次。
-      if (mode !== 'file' && looksLikeMissingUpload(result.output, scriptName)) {
+      if (mode !== 'file' && !uploadAliases.length && looksLikeMissingUpload(result.output, scriptName)) {
         const retryToken = randomToken();
         await focusWithRefresh();
         await typeAndVerify(
@@ -885,5 +1003,6 @@ export async function runRemote(
   } finally {
     cdp.close();
     if (tempScriptPath) await rm(tempScriptPath, { force: true }).catch(() => {});
+    if (tempUploadDir) await rm(tempUploadDir, { recursive: true, force: true }).catch(() => {});
   }
 }

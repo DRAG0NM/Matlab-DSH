@@ -46,7 +46,7 @@ function stripStringsAndComments(source: string): string {
 }
 
 function assertNoLeadingUnderscoreIdentifier(source: string): void {
-  assert.doesNotMatch(stripStringsAndComments(source), /(?:^|[^A-Za-z0-9_])_[A-Za-z][A-Za-z0-9_]*/m);
+  assert.doesNotMatch(stripStringsAndComments(source), /(?:^|[^A-Za-z0-9_])_[A-Za-z0-9_]*/m);
 }
 
 test('checkcode payload：解析结构化问题、可选字段和后端标识', () => {
@@ -113,6 +113,14 @@ test('Online 检查与工作区命令保持单行', () => {
   assert.match(buildOnlineUploadedCheckCommand('dsh_check_ab123.m', 'tok123'), /dshv_ok = false/);
 });
 
+test('Online check_code Unicode 路径表达式保持纯 ASCII 单行且标识符合法', () => {
+  const command = buildOnlineCheckCommand('/MATLAB Drive/实验😀/检查.m', 'tok123');
+  assert.match(command, /^[\x20-\x7e]+$/);
+  assert.doesNotMatch(command, /[\r\n]/);
+  assertNoLeadingUnderscoreIdentifier(command);
+  assert.ok(command.includes('char(['));
+});
+
 test('workspace payload：只解析变量元数据', () => {
   const text = `${WORKSPACE_RESULT_BEGIN}${JSON.stringify({
     count: 1,
@@ -161,15 +169,17 @@ test('结果文件哨兵：只接受安全的 MATLAB Drive 文件名', () => {
   assert.throws(() => parsePayloadFileName('<<<DSH:CHECK:FILE>>>../../private.json', '<<<DSH:CHECK:FILE>>>'));
 });
 
-test('run helper 升级到 wave2-p2', () => {
-  assert.equal(RUN_HELPER_VERSION, 'wave2-p2');
+test('run helper 升级到 wave3-p3', () => {
+  assert.equal(RUN_HELPER_VERSION, 'wave3-p3');
 });
 
 test('dsh_run：persistBase 在 base 中运行脚本，默认分支仍使用隔离函数帧', async () => {
   const helper = await readFile(new URL('../../matlab/dsh_run.m', import.meta.url), 'utf8');
-  assert.ok(helper.includes('function dsh_run(fname, tok, runDir, cleanupScript, persistBase)'));
+  assert.match(helper, /^function dsh_run\(fname, tok, runDir, cleanupScript, persistBase,/);
   assert.ok(helper.includes("out = evalc('evalin(''base'', dshv_eval_command)')"));
   assert.ok(helper.includes("out = evalc('dsh_runIsolated(fname)')"));
-  assert.ok(helper.includes('% DSH_RUN_VERSION=wave2-p2'));
+  assert.ok(helper.includes('% DSH_RUN_VERSION=wave3-p3'));
+  assert.ok(helper.includes('fileparts(logSourceName)'));
+  assert.ok(helper.includes('onCleanup(@() cd(restoreTo))'));
   assertNoLeadingUnderscoreIdentifier(helper);
 });

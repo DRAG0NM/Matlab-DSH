@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import test from 'node:test';
 
 import type { Cdp } from '../src/cdp/client.js';
 import type { ExecutionContextDescription, PageTarget } from '../src/cdp/types.js';
 import { runRemote } from '../src/matlab/run.js';
+import { captureFigures } from '../src/matlab/screenshot.js';
 import type { OnlineSession } from '../src/matlab/session.js';
+import { readChecksum, readRemoteFile } from '../src/matlab/transfer.js';
+import { toMatlabCharExpr } from '../src/utils.js';
 
 class FakeOnlineCdp {
   readonly contexts: ExecutionContextDescription[] = [];
@@ -12,6 +18,8 @@ class FakeOnlineCdp {
   readonly commands: string[] = [];
   input = '>> ' + String.fromCharCode(10);
   output = '';
+  readPayload: Buffer | null = null;
+  canvasPayload: Buffer | null = null;
   helperInstalled: boolean;
   failUndefinedOnce: boolean;
   failNextFocus: boolean;
@@ -26,7 +34,7 @@ class FakeOnlineCdp {
   }
 
   async eval(expression: string): Promise<unknown> {
-    if (expression.includes('JSON.stringify({')) {
+    if (expression.includes('commandWindow: !!input')) {
       return JSON.stringify({ commandWindow: true, commandWindowView: true, liveOutput: true });
     }
     if (expression.includes('el.focus()')) {
@@ -38,6 +46,12 @@ class FakeOnlineCdp {
     }
     if (expression.includes("querySelectorAll('button")) return 'none';
     if (expression.includes("querySelector(\"#fileupload\")")) return true;
+    if (this.canvasPayload && expression.includes("querySelectorAll('.figureContentPane')")) {
+      return JSON.stringify([{ paneId: 'figure-4', label: 'Figure 4', visible: true, selected: true, hasCanvas: true }]);
+    }
+    if (this.canvasPayload && expression.includes("canvas.toDataURL('image/png')")) {
+      return JSON.stringify({ found: true, data: `data:image/png;base64,${this.canvasPayload.toString('base64')}`, width: 400, height: 300 });
+    }
     if (expression.includes('.commandWindowView')) return this.output;
     if (expression.includes('textarea.keyCapture')) return this.input;
     return null;
@@ -63,6 +77,29 @@ class FakeOnlineCdp {
     const token = /:B:','([a-z0-9]+)'/i.exec(command)?.[1] ?? 'tok';
     const begin = `<<<DSH:B:${token}>>>`;
     const end = `<<<DSH:E:${token}>>>`;
+    const readToken = /dsh_readfile_\w+\(.*?, '([a-z0-9]+)', 480, 0\.08, \d+\)/.exec(command)?.[1];
+    if (readToken && this.readPayload) {
+      const prefix = `[DSH:RD:${readToken}`;
+      const data = this.readPayload;
+      this.output = [
+        `${prefix}:0001:${data.length}]${data.toString('base64')}`,
+        `${prefix}:total]${data.length}:${readChecksum(data)}`,
+        `${prefix}:end]`,
+      ].join('\n');
+      return;
+    }
+    if (command.includes('exportgraphics(')) {
+      this.output = `${begin}\n<<<DSH:HIGHRES:2:1>>>\n${end}`;
+      return;
+    }
+    if (command.includes("delete('/MATLAB Drive/dsh_highres_")) {
+      this.output = `${begin}\n${end}`;
+      return;
+    }
+    if (command.includes('dshv_alias_found_')) {
+      this.output = `${begin}\n${end}`;
+      return;
+    }
     if (command.includes("dshv_root = '/MATLAB Drive/dsh_run.m'")) {
       this.helperInstalled = true;
       this.output = `${begin}\n<<<DSH:HELPER:READY>>>\n${end}`;
@@ -181,6 +218,86 @@ test('runRemote：默认隔离，persistWorkspace 单次开启传递到 helper',
     assert.ok(runCommand);
     assert.match(runCommand, new RegExp(`, false, ${expected}\\)`));
   }
+});
+
+test('runRemote：Unicode 上传使用 ASCII 别名，恢复原名，并按配置清理 Drive 别名', async (t) => {
+  const sourceDir = await mkdtemp(join(tmpdir(), 'dsh-unicode-input-'));
+  t.after(() => rm(sourceDir, { recursive: true, force: true }));
+  const scriptPath = join(sourceDir, '主脚本.m');
+  const dataPath = join(sourceDir, '结果😀.csv');
+  await writeFile(scriptPath, 'disp(1)', 'utf8');
+  await writeFile(dataPath, 'a,b', 'utf8');
+  for (const cleanupTempScripts of [undefined, false]) {
+    const cdp = new FakeOnlineCdp({ helperInstalled: true });
+    const result = await runRemote({
+      mode: 'file', value: scriptPath, uploadFiles: [dataPath], timeoutMs: 1000,
+      cwd: '/MATLAB Drive/实验', quiet: true, cleanupTempScripts,
+    }, { port: 9222, frame: 'matlab-1b' }, {
+      openSession: async () => makeSession(cdp),
+      readIdeUrl: async () => 'https://matlab-1b.mathworks.com/unicode-alias-test',
+    });
+    assert.equal(result.kind, 'ok');
+    assert.equal(cdp.uploads.length, 1);
+    const aliases = cdp.uploads[0];
+    assert.deepEqual(aliases.map((path) => basename(path).replace(/dsh_alias_[a-z0-9]+_/, '')), ['0.csv', '1.m']);
+    const runCommand = cdp.commands.find((command) => command.includes('dshv_run_ok'));
+    assert.ok(runCommand);
+    assert.match(runCommand, /^[\x20-\x7e]+$/);
+    assert.ok(runCommand.includes('copyfile(fullfile(f(i).folder'), '从上传目录复制原始字节');
+    assert.ok(runCommand.includes('fullfile(dshv_alias_run_dir, char(['), '在运行目录恢复 Unicode 文件名');
+    const cleanupPaths = aliases.flatMap((path) => [
+      `fullfile(f(i).folder, '${basename(path)}')`,
+      `fullfile(dshv_alias_run_dir, '${basename(path)}')`,
+    ]);
+    assert.ok(runCommand.includes(`{${cleanupTempScripts === false ? '' : cleanupPaths.join(', ')}}, dshv_orig_pwd)`));
+    await Promise.all(aliases.map((path) => assert.rejects(() => access(path))));
+  }
+  assert.equal(await readFile(scriptPath, 'utf8'), 'disp(1)');
+});
+
+test('readRemoteFile：fake CDP 回读 Unicode 路径、保留本地文件名并校验字节', async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), 'dsh-unicode-read-'));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+  const cdp = new FakeOnlineCdp();
+  cdp.readPayload = Buffer.from('a,b\n1,2\n');
+  const remotePath = '/MATLAB Drive/实验/结果😀.csv';
+  const result = await readRemoteFile({ remotePath, outDir }, {
+    openSession: async () => makeSession(cdp),
+    helperTemplate: 'matlab/dsh_readfile.m',
+  });
+  assert.equal(basename(result.savedPath), '结果😀.csv');
+  assert.deepEqual(await readFile(result.savedPath), cdp.readPayload);
+  assert.ok(cdp.commands[0].includes(toMatlabCharExpr(remotePath)));
+  assert.match(cdp.commands[0], /^[\x20-\x7e]+$/);
+  assert.match(cdp.commands[1], /delete\(p\)/);
+  await assert.rejects(() => access(cdp.uploads[0][0]));
+});
+
+test('captureFigures：fake CDP 覆盖默认 canvas 与 dpi 单独开启高分导出', async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), 'dsh-screenshot-test-'));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+  const cdp = new FakeOnlineCdp();
+  const openSession = async () => makeSession(cdp);
+  cdp.canvasPayload = Buffer.alloc(400, 1);
+  const canvas = await captureFigures({ outDir }, { openSession });
+  assert.deepEqual(await readFile(canvas.figures[0].path), cdp.canvasPayload);
+  assert.equal(canvas.figures[0].label, 'Figure 4');
+  assert.equal(cdp.commands.length, 0);
+  const png = Buffer.alloc(24);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(png);
+  png.writeUInt32BE(1600, 16);
+  png.writeUInt32BE(1200, 20);
+  cdp.readPayload = png;
+  const highRes = await captureFigures({ dpi: 450, figure: 2, outDir }, {
+    runRemote: (options, connection) => runRemote(options, connection, { openSession }),
+    readRemoteFile: (options) => readRemoteFile(options, { openSession, helperTemplate: 'matlab/dsh_readfile.m' }),
+  });
+  const { file, path, width, height } = highRes.figures[0];
+  assert.deepEqual([width, height, highRes.total], [1600, 1200, 2]);
+  assert.deepEqual(await readFile(path), png);
+  assert.match(cdp.commands[0], /'Resolution', 450/);
+  assert.ok(cdp.commands[1].includes(`'/MATLAB Drive/${file}'`));
+  assert.ok(cdp.commands.at(-1)?.includes(`delete('/MATLAB Drive/${file}')`));
 });
 
 test('runRemote raw：上传诊断脚本后执行静态检查命令', async () => {

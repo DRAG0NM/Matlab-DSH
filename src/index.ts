@@ -5,6 +5,7 @@
  */
 
 export { Cdp } from './cdp/client.js';
+export { hasControlCharacters, isPlainAscii, toMatlabCharExpr } from './utils.js';
 export { findContext, listTargets, pickPage } from './cdp/frames.js';
 export { KEYS, keyCodeName, virtualKeyCode } from './cdp/keys.js';
 export type { KeySpec } from './cdp/keys.js';
@@ -70,6 +71,7 @@ export {
   RUN_HELPER_VERSION,
   UPLOAD_MISS_MARKER,
   buildCodeRunCommand,
+  buildUploadAliasCleanupCommand,
   buildInstallRunHelperCommand,
   buildRawCommand,
   buildSearchRunCommand,
@@ -93,6 +95,7 @@ export type {
   RunOptions,
   RunOutcome,
   RunRemoteDeps,
+  UploadAlias,
   SentinelWaitOk,
   SentinelWaitResult,
   SentinelWaitTimeout,
@@ -174,8 +177,8 @@ export type {
   FolderHitMissing,
 } from './matlab/folder.js';
 
-export { captureFigures, captureLimitNote, figureFileName } from './matlab/screenshot.js';
-export type { CaptureOptions, CaptureResult, CapturedFigure } from './matlab/screenshot.js';
+export { buildHighResExportCommand, captureFigures, captureLimitNote, figureFileName } from './matlab/screenshot.js';
+export type { CaptureFigureDeps, CaptureOptions, CaptureResult, CapturedFigure } from './matlab/screenshot.js';
 
 export {
   buildReadCommand,

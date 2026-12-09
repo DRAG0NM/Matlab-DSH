@@ -1,4 +1,5 @@
 import { MatlabError } from './errors.js';
+import { toMatlabCharExpr } from '../utils.js';
 
 export type DiagnosticSeverity = 'warning' | 'error' | 'info';
 
@@ -54,21 +55,20 @@ function matlabCheckScript(
   resultFile?: string,
   separator = '\n',
 ): string {
-  const target = uploadedName ? "''" : matlabString(targetPath);
   const resolveTarget = uploadedName
     ? [
         `dshv_matches = [dir('**/${uploadedName}'); dir('/MATLAB Drive/**/${uploadedName}')];`,
         "dshv_target = '';",
         "if ~isempty(dshv_matches), [~, dshv_match_index] = max([dshv_matches.datenum]); dshv_target = fullfile(dshv_matches(dshv_match_index).folder, dshv_matches(dshv_match_index).name); end",
       ]
-    : [`dshv_target = ${target};`];
-  return [
+    : [`dshv_target = ${backend === 'online' ? toMatlabCharExpr(targetPath) : matlabString(targetPath)};`];
+  const lines = [
     ...resolveTarget,
     "dshv_issues = struct('line', {}, 'column', {}, 'id', {}, 'severity', {}, 'message', {});",
     'dshv_notes = {};',
     'dshv_ok = true;',
     ...(uploadedName
-      ? ["if isempty(dshv_target), dshv_ok = false; dshv_issues(1) = struct('line', 0, 'column', [], 'id', 'FILE_NOT_FOUND', 'severity', 'error', 'message', '未找到上传的诊断脚本。'); dshv_notes = {'未找到上传的诊断脚本。'}; end"]
+      ? ["if isempty(dshv_target), dshv_ok = false; dshv_issues(1) = struct('line', 0, 'column', [], 'id', 'FILE_NOT_FOUND', 'severity', 'error', 'message', 'Uploaded diagnostic script was not found.'); dshv_notes = {'Uploaded diagnostic script was not found.'}; end"]
       : []),
     'if dshv_ok',
     'try',
@@ -92,19 +92,20 @@ function matlabCheckScript(
     "  dshv_notes = {dshv_error.message};",
     'end',
     'end',
-    "dshv_summary = '没有静态诊断告警。';",
-    "if ~isempty(dshv_issues), dshv_summary = sprintf('%d 条静态诊断', numel(dshv_issues)); end",
+    "dshv_summary = 'No static diagnostics.';",
+    "if ~isempty(dshv_issues), dshv_summary = sprintf('%d static diagnostics', numel(dshv_issues)); end",
     "dshv_result = struct('ok', dshv_ok, 'issues', dshv_issues, 'count', numel(dshv_issues), 'summary', dshv_summary, 'backend', '" + backend + "', 'notes', {dshv_notes});",
     ...(resultFile
       ? [
           'dshv_json = jsonencode(dshv_result);',
           `dshv_result_fid = fopen(${matlabString(resultFile)}, 'w', 'n', 'UTF-8');`,
-          "if dshv_result_fid > 0, fwrite(dshv_result_fid, dshv_json, 'char'); fclose(dshv_result_fid); fprintf('" + CHECK_FILE_MARKER + resultFile + "\\n'); else, fprintf('<<<DSH:CHECK:FILE_ERROR>>>\\n'); end",
+          "if dshv_result_fid > 0, fwrite(dshv_result_fid, unicode2native(dshv_json, 'UTF-8'), 'uint8'); fclose(dshv_result_fid); fprintf('" + CHECK_FILE_MARKER + resultFile + "\\n'); else, fprintf('<<<DSH:CHECK:FILE_ERROR>>>\\n'); end",
         ]
       : ["fprintf('" + CHECK_RESULT_BEGIN + "\\n%s\\n" + CHECK_RESULT_END + "\\n', jsonencode(dshv_result));"]),
     ...(uploadedName ? ["if exist(dshv_target, 'file'), delete(dshv_target); end"] : []),
     'clear dshv_target dshv_matches dshv_match_index dshv_issues dshv_notes dshv_ok dshv_raw dshv_i dshv_fields dshv_line dshv_column dshv_id dshv_severity dshv_message dshv_value dshv_error dshv_summary dshv_result dshv_json dshv_result_fid',
-  ].join(separator);
+  ];
+  return separator === '\n' ? lines.join(separator) : lines.map((line) => line.trim().replace(/;$/, '')).join(separator);
 }
 
 export function buildMatlabCheckScript(targetPath: string): string {
