@@ -3,7 +3,7 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 并使用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.0.1] - 2026-12-12
 
 ### 修复
 - **本地并发与转义**：`withWorkspaceLock` 的取消等待者不再提前释放锁；`lastLocalRun` 补齐串行队列与安全目录切换；`buildDriverScript` 修复脚本路径在两层 MATLAB 字符串里的单引号转义

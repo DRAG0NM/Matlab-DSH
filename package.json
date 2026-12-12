@@ -1,6 +1,6 @@
 {
   "name": "@drag0nm/matlab-dsh",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Run MATLAB locally with MATLAB or GNU Octave, or in your own signed-in MATLAB Online session, from a DeepSeek Harness agent.",
   "homepage": "https://github.com/DRAG0NM/Matlab-DSH#readme",
   "keywords": [
