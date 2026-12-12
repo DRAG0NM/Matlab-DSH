@@ -36,11 +36,11 @@
       "versions": [
         {
           "version": "1.0.0",
-          "publishTimestamp": 1796794501,
+          "publishTimestamp": 1797069950,
           "source": {
             "type": "git",
             "url": "https://github.com/DRAG0NM/Matlab-DSH.git",
-            "commit": "b435215dacdf36a9df265c43645a2c86b872b815"
+            "commit": "9be922b40099a85e41a15f45574d8ab85bcb5a48"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.5"
