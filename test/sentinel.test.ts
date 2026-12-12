@@ -373,3 +373,20 @@ test('buildUploadRunCommand：cwd 覆盖运行目录并转义单引号', () => {
   const command = buildUploadRunCommand('demo.m', 'tok9', "/MATLAB Drive/it's");
   assert.ok(command.includes(`dsh_run(fullfile(dshv_upload_dir, 'demo.m'), 'tok9', '/MATLAB Drive/it''s', false, false)`));
 });
+
+test('buildUploadRunCommand：cwd + ASCII 伴随文件时复制脚本与数据到运行目录', () => {
+  const command = buildUploadRunCommand('demo.m', 'tok9', '/MATLAB Drive/work', false, [], 'demo.m', ['data.csv']);
+  assert.ok(
+    command.includes("copyfile(fullfile(dshv_upload_dir, 'demo.m'), fullfile(dshv_alias_run_dir, 'demo.m'), 'f')"),
+    '脚本也要随伴随文件一起复制到 cwd',
+  );
+  assert.ok(
+    command.includes("copyfile(fullfile(dshv_upload_dir, 'data.csv'), fullfile(dshv_alias_run_dir, 'data.csv'), 'f')"),
+    '伴随文件复制到 cwd',
+  );
+  assert.ok(command.includes('if ~strcmp(dshv_upload_dir, dshv_alias_run_dir)'), '上传目录与运行目录不同才复制');
+  assert.ok(
+    command.includes("dsh_run(fullfile(dshv_alias_run_dir, 'demo.m'), 'tok9', dshv_alias_run_dir, false, false"),
+    '从复制后的目录运行脚本',
+  );
+});

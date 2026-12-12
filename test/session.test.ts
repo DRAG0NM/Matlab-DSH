@@ -6,6 +6,7 @@ import {
   buildHashFromUrl,
   isIdeReady,
   missingStructures,
+  refreshOnlineIdeContext,
   resolveConnection,
   waitForIdeReady,
 } from '../src/matlab/session.js';
@@ -91,4 +92,31 @@ test('waitForIdeReady：超时仍不齐时抛带错误码的结构错误', async
     () => waitForIdeReady(session, 300),
     (error: unknown) => (error as { code?: string }).code === 'ui-changed' && /页面结构和已验证版本不一致/.test((error as Error).message),
   );
+});
+
+test('refreshOnlineIdeContext：先 Runtime.disable 再重新收集上下文', async () => {
+  const calls: string[] = [];
+  const main = { id: 10, origin: 'https://matlab.mathworks.com', auxData: { isDefault: true } };
+  const ide = { id: 11, origin: 'https://matlab-1b.mathworks.com', auxData: { isDefault: true } };
+  const session = {
+    page: { id: 'p', type: 'page', title: 'MATLAB', url: 'https://matlab.mathworks.com', webSocketDebuggerUrl: 'ws://fake' },
+    contexts: [main, ide],
+    main,
+    ide,
+    cdp: {
+      contexts: [main, ide],
+      send: async (method: string) => {
+        calls.push(method);
+        return {};
+      },
+      collectContexts: async () => {
+        calls.push('Runtime.enable');
+        return [main, ide];
+      },
+      eval: async () => '{}',
+    },
+  } as never;
+  const refreshed = await refreshOnlineIdeContext(session, 'matlab-1b');
+  assert.equal(refreshed.id, ide.id);
+  assert.deepEqual(calls, ['Runtime.disable', 'Runtime.enable']);
 });

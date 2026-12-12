@@ -13,6 +13,7 @@ import type {
   CdpMessage,
   ExecutionContextCreatedEvent,
   ExecutionContextDescription,
+  ExecutionContextDestroyedEvent,
   RuntimeEvaluateParams,
   RuntimeEvaluateResult,
 } from './types.js';
@@ -127,6 +128,13 @@ export class Cdp {
       if ('method' in msg && msg.method === 'Runtime.executionContextCreated') {
         const params = msg.params as ExecutionContextCreatedEvent;
         this.contexts.push(params.context);
+        for (const listener of this.contextListeners) listener();
+        return;
+      }
+      if ('method' in msg && msg.method === 'Runtime.executionContextDestroyed') {
+        const params = msg.params as ExecutionContextDestroyedEvent;
+        const index = this.contexts.findIndex((context) => context.id === params.executionContextId);
+        if (index >= 0) this.contexts.splice(index, 1);
         for (const listener of this.contextListeners) listener();
         return;
       }
@@ -288,21 +296,38 @@ export class Cdp {
     await this.send('DOM.enable', {}, { signal });
     await this.send('Page.enable', {}, { signal });
     await this.send('Page.setInterceptFileChooserDialog', { enabled: true }, { signal });
-    const openedP = this.waitForEvent('Page.fileChooserOpened', 8000, signal);
-    const params: RuntimeEvaluateParams = {
-      expression: `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return 'missing'; el.click(); return 'clicked'; })()`,
-      returnByValue: true,
-      userGesture: true,
-    };
-    if (contextId) params.contextId = contextId;
-    const r = await this.send<RuntimeEvaluateResult>('Runtime.evaluate', params, { signal });
-    if (!r.result || r.result.value !== 'clicked') {
-      openedP.catch(() => {});
-      throw new Error('file input selector did not resolve: ' + selector);
+    // Local controller: cancelling it in finally tears down the 8s chooser wait
+    // (timer + ws message listener) even when the selector never resolves.
+    const waitController = new AbortController();
+    const forwardAbort = (): void => waitController.abort(signal?.reason);
+    if (signal?.aborted) waitController.abort(signal.reason);
+    else signal?.addEventListener('abort', forwardAbort, { once: true });
+    const openedP = this.waitForEvent('Page.fileChooserOpened', 8000, waitController.signal);
+    // The chooser promise is awaited only on the success path; consume a rejection
+    // here so selector errors and cancellation never become unhandled rejections.
+    openedP.catch(() => {});
+    try {
+      const params: RuntimeEvaluateParams = {
+        expression: `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return 'missing'; el.click(); return 'clicked'; })()`,
+        returnByValue: true,
+        userGesture: true,
+      };
+      if (contextId) params.contextId = contextId;
+      const r = await this.send<RuntimeEvaluateResult>('Runtime.evaluate', params, { signal });
+      if (!r.result || r.result.value !== 'clicked') {
+        throw new Error('file input selector did not resolve: ' + selector);
+      }
+      const opened = await openedP;
+      await this.send('DOM.setFileInputFiles', { files, backendNodeId: opened.backendNodeId }, { signal });
+      return files.length;
+    } finally {
+      waitController.abort();
+      signal?.removeEventListener('abort', forwardAbort);
+      // Always stop interception, even on selector errors, timeouts or cancellation;
+      // a failure here must not mask the primary error, and a half-open connection
+      // must not hang for the default 30s send timeout.
+      await this.send('Page.setInterceptFileChooserDialog', { enabled: false }, { timeoutMs: 2000 }).catch(() => {});
     }
-    const opened = await openedP;
-    await this.send('DOM.setFileInputFiles', { files, backendNodeId: opened.backendNodeId }, { signal });
-    return files.length;
   }
 
   waitForEvent<K extends keyof CdpEventParams>(

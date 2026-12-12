@@ -79,10 +79,16 @@ export interface ExecutionContextCreatedEvent {
   context: ExecutionContextDescription;
 }
 
+/** `Runtime.executionContextDestroyed` 事件。 */
+export interface ExecutionContextDestroyedEvent {
+  executionContextId: number;
+}
+
 /** 已订阅事件名 → params 的映射（只列本项目用到的）。 */
 export interface CdpEventParams {
   'Page.fileChooserOpened': FileChooserOpenedEvent;
   'Runtime.executionContextCreated': ExecutionContextCreatedEvent;
+  'Runtime.executionContextDestroyed': ExecutionContextDestroyedEvent;
   'Runtime.executionContextsCleared': Record<string, never>;
 }
 

@@ -3,6 +3,13 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 并使用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 修复
+- **本地并发与转义**：`withWorkspaceLock` 的取消等待者不再提前释放锁；`lastLocalRun` 补齐串行队列与安全目录切换；`buildDriverScript` 修复脚本路径在两层 MATLAB 字符串里的单引号转义
+- **Online / CDP 稳定性**：移除 `readRemoteFile` 在浏览器上下文里无效的 `eval('clc')`；`collectRead` 遇到非上下文异常不再静默吞错，且不再突破总超时预算；补齐 `Runtime.executionContextDestroyed` 事件处理与 `refreshOnlineIdeContext` 先 `Runtime.disable` 再重拉上下文；`setFileInput` 用 `try/finally` 关闭文件选择器拦截并防止孤儿拒绝
+- **执行与文档**：`--cd` 改用分段拼接的唯一哨兵，避免命令回显自匹配；`cwd` 搭配 ASCII 伴随文件时同步复制到运行目录；清理 `docs/LOCAL-SETUP.md` 与 `CHANGELOG.md` 的过时发布口径
+
 ## [1.0.0] - 2026-12-09
 
 ### 新增
@@ -40,10 +47,10 @@
 
 ### 变更
 - **视觉资产**：`icon.svg` 与 `docs/preview.svg` 更新为工程控制与示波器风（纯几何 SVG）
-- `package.json` 升至 `1.0.0`（保留 `private: true`），`files` 增加 `README.zh-CN.md`、`THIRD_PARTY_NOTICES.md`、`CHANGELOG.md`，并刷新 `site/index.json`
+- `package.json` 升至 `1.0.0`（作用域包 `@drag0nm/matlab-dsh`，设置 `publishConfig.access: "public"` 与收窄 `files` 白名单），`files` 增加 `README.zh-CN.md`、`THIRD_PARTY_NOTICES.md`、`CHANGELOG.md`、`SECURITY.md` 与 `docs/images/`，并刷新 `site/index.json`
 
 ### 计划中
-- 真实本地 MATLAB / GNU Octave 的实机回归（当前仅有单测与假引擎集成测试）；npm 公开分发时再由作者放开 `private` 并执行 `npm publish`
+- 真实本地 MATLAB / GNU Octave 的实机回归（当前仅有单测与假引擎集成测试）
 
 ## [1.0.0-alpha.0] - 2026-12-03
 
@@ -62,7 +69,7 @@
 - `docs/PUBLISHING.md` 记录当前发布进度（npm 发布仍需人工执行）
 
 ### 待办（发布）
-- `npm publish` 需要维护者 npm 凭据，尚未执行（当前包仍是 `private: true`）
+- `npm publish` 需要维护者 npm 凭据，尚未执行（alpha 阶段尚为 `private: true`，`1.0.0` 已放开 `public` 发布）
 - GitHub Pages 需在仓库设置里把 Source 设为 GitHub Actions
 
 ## [0.4.1-alpha.0] - 2026-12-03

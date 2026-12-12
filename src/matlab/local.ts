@@ -394,20 +394,36 @@ export interface LocalRunDeps {
 
 let lastLocalRun: LocalRunRecord | null = null;
 const workspaceLocks = new Map<string, Promise<void>>();
+const lastRunStateLockKey = '__dsh_last_local_run__';
+const lastRunExecutionLockKey = '__dsh_last_local_run_execution__';
+let lastRunSequence = 0;
+let lastCommittedRunSequence = 0;
 
 async function withWorkspaceLock<T>(
   key: string,
   operation: () => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
+  throwIfAborted(signal);
   const previous = workspaceLocks.get(key) ?? Promise.resolve();
+  let previousSettled = false;
+  const previousDone = previous.then(
+    () => { previousSettled = true; },
+    () => { previousSettled = true; },
+  );
   let release!: () => void;
   const current = new Promise<void>((resolvePromise) => {
     release = resolvePromise;
   });
   workspaceLocks.set(key, current);
+  let released = false;
+  const releaseCurrent = (): void => {
+    if (released) return;
+    released = true;
+    release();
+    if (workspaceLocks.get(key) === current) workspaceLocks.delete(key);
+  };
   try {
-    throwIfAborted(signal);
     if (signal) {
       await new Promise<void>((resolvePromise, rejectPromise) => {
         const onAbort = (): void => {
@@ -415,19 +431,22 @@ async function withWorkspaceLock<T>(
           rejectPromise(abortError(signal));
         };
         signal.addEventListener('abort', onAbort, { once: true });
-        void previous.then(() => {
+        void previousDone.then(() => {
           signal.removeEventListener('abort', onAbort);
           resolvePromise();
         });
       });
     } else {
-      await previous;
+      await previousDone;
     }
     throwIfAborted(signal);
     return await operation();
   } finally {
-    release();
-    if (workspaceLocks.get(key) === current) workspaceLocks.delete(key);
+    if (!previousSettled) {
+      void previousDone.then(releaseCurrent, releaseCurrent);
+    } else {
+      releaseCurrent();
+    }
   }
 }
 
@@ -480,7 +499,9 @@ function buildDriverScript(
   scriptPath: string,
   snapshotPaths?: WorkspaceSnapshotPaths,
 ): string {
-  const script = scriptPath.replace(/'/g, "''");
+  // The path is embedded in a MATLAB string passed to evalc, so its quotes
+  // cross two MATLAB literal layers and must be doubled twice.
+  const script = scriptPath.replace(/'/g, "''''");
   const lines = [
     `function ${functionName}(artifactDir, runDir)`,
     "  outPath = fullfile(artifactDir, 'output.log');",
@@ -832,14 +853,7 @@ async function runLocalInternal(
 ): Promise<LocalRunResult> {
   const signal = options.signal;
   throwIfAborted(signal);
-
-  if (record) {
-    const previous = lastLocalRun;
-    lastLocalRun = null;
-    if (previous) {
-      await rm(previous.workDir, { recursive: true, force: true }).catch(() => {});
-    }
-  }
+  const runSequence = record ? ++lastRunSequence : 0;
 
   const workdir = await mkdtemp(join(tmpdir(), 'dsh-local-'));
   const artifactsDir = join(workdir, 'artifacts');
@@ -1033,7 +1047,7 @@ async function runLocalInternal(
     };
 
     if (record) {
-      lastLocalRun = {
+      const recordedRun: LocalRunRecord = {
         workDir: workdir,
         logPath,
         artifactsDir,
@@ -1042,6 +1056,18 @@ async function runLocalInternal(
         engine: options.engine,
         exportDpi: LOCAL_EXPORT_DPI,
       };
+      await withWorkspaceLock(lastRunStateLockKey, async () => {
+        if (runSequence < lastCommittedRunSequence) {
+          await rm(workdir, { recursive: true, force: true }).catch(() => {});
+          return;
+        }
+        const previous = lastLocalRun;
+        lastLocalRun = recordedRun;
+        lastCommittedRunSequence = runSequence;
+        if (previous && previous.workDir !== workdir) {
+          await rm(previous.workDir, { recursive: true, force: true }).catch(() => {});
+        }
+      });
     } else if (!options.transient) {
       await rm(workdir, { recursive: true, force: true }).catch(() => {});
     }
@@ -1061,15 +1087,25 @@ async function runLocalInternal(
  */
 export async function runLocal(options: LocalRunOptions, deps: LocalRunDeps = {}): Promise<LocalRunResult> {
   const record = options.transient !== true;
-  if (!options.persistWorkspace) return runLocalInternal(options, deps, record);
+  if (!options.persistWorkspace) {
+    if (!record) return runLocalInternal(options, deps, false);
+    return withWorkspaceLock(
+      lastRunExecutionLockKey,
+      () => runLocalInternal(options, deps, true),
+      options.signal,
+    );
+  }
   const workspaceDir = resolve(options.workspaceDir ?? defaultWorkspaceDir(options.engine));
   const snapshotPath = join(workspaceDir, 'workspace.mat');
   const lockKey = process.platform === 'win32' ? snapshotPath.toLowerCase() : snapshotPath;
-  return withWorkspaceLock(
-    lockKey,
-    () => runLocalInternal({ ...options, workspaceDir }, deps, record),
-    options.signal,
-  );
+  const runWithSnapshotLock = (): Promise<LocalRunResult> =>
+    withWorkspaceLock(
+      lockKey,
+      () => runLocalInternal({ ...options, workspaceDir }, deps, record),
+      options.signal,
+    );
+  if (!record) return runWithSnapshotLock();
+  return withWorkspaceLock(lastRunExecutionLockKey, runWithSnapshotLock, options.signal);
 }
 
 /** 本地截图参数。 */

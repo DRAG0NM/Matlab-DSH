@@ -533,7 +533,10 @@ export function buildUploadRunCommand(
     `${uploadDir} = dshv_files(dshv_file_index).folder`,
     `dshv_script_prev_path = addpath(${uploadDir}, '-begin')`,
     'clear dshv_files dshv_file_index dshv_script_prev_path',
-    ...helperVersionGate(token, uploadAliases.length ? aliasRun.join('; ') : normalRun),
+    ...helperVersionGate(
+      token,
+      uploadAliases.length || (cwd && companionNames.length > 0) ? aliasRun.join('; ') : normalRun,
+    ),
     'end',
     'clear dshv_files dshv_upload_dir',
   ];
@@ -813,28 +816,48 @@ export async function runRemote(
     // 再 run，脚本就被传到了旧文件夹，run 必然找不到。
     if (mode === 'cd') {
       const target = toMatlabCharExpr(value);
+      const token = randomToken();
+      const pwdBegin = `<<<DSH:PWD:${token}>>>`;
+      const pwdEnd = `<<<DSH:PWDEND:${token}>>>`;
       await focusWithRefresh();
-      await typeAndVerify(cdp, ctxId, `clc; cd(${target}); fprintf('PWD=<%s>\\n', pwd)`, 2, signal, refreshContext);
+      await typeAndVerify(
+        cdp,
+        ctxId,
+        `clc; cd(${target}); fprintf('%s%s%s', ['<<<DSH',':PWD:','${token}','>>>'], pwd, ['<<<DSH',':PWDEND:','${token}','>>>'])`,
+        2,
+        signal,
+        refreshContext,
+      );
       await cdp.press('Enter', signal);
-      await sleep(2500, signal);
-      let text: unknown;
-      try {
-        text = await cdp.eval(READ_WINDOW, ctxId, { signal });
-      } catch (error) {
+      const deadline = Date.now() + Math.min(options.timeoutMs, 15_000);
+      let text = '';
+      let matched: RegExpExecArray | null = null;
+      const marker = new RegExp(`${pwdBegin}([\\s\\S]*?)${pwdEnd}`);
+      while (Date.now() < deadline) {
         throwIfAborted(signal);
-        if (!isInvalidExecutionContextError(error)) throw error;
-        await refreshContext();
-        text = await cdp.eval(READ_WINDOW, ctxId, { signal });
+        let windowText: unknown;
+        try {
+          windowText = await cdp.eval(READ_WINDOW, ctxId, { signal });
+        } catch (error) {
+          throwIfAborted(signal);
+          if (!isInvalidExecutionContextError(error)) throw error;
+          await refreshContext();
+          windowText = await cdp.eval(READ_WINDOW, ctxId, { signal });
+        }
+        text = String(windowText || '');
+        const matches = [...text.matchAll(new RegExp(marker.source, 'g'))];
+        matched = matches.at(-1) ?? null;
+        if (matched) break;
+        await sleep(250, signal);
       }
-      const m = /PWD=<([^>]*)>/.exec(String(text || ''));
-      if (!m) {
+      if (!matched) {
         throw new MatlabError(
           'input-failed',
-          'cd 命令没有返回预期的 PWD 标记，输出：' + String(text || '').slice(-300),
+          'cd 命令没有返回预期的 PWD 标记，输出：' + text.slice(-300),
           '确认目标文件夹在当前 MATLAB Drive 里存在，或先刷新 Files 面板。',
         );
       }
-      return { kind: 'pwd', pwd: m[1] };
+      return { kind: 'pwd', pwd: matched[1] };
     }
 
     // 1) 准备要运行的脚本

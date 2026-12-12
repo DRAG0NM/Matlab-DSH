@@ -205,7 +205,7 @@ MathWorks 产品范围内，两者直接冲突。正确做法是让用户自行�
 ## 6. 已知限制与验证状态
 
 - **开发机没有 MATLAB/Octave**：`local` 后端目前只有单元测试与「真实子进程 + 假引擎」集成测试
-  通过，**尚未在真实引擎上端到端验证**（为保持首页精简，该环境前提仅在此深层文档与 CHANGELOG 记录）。
+  通过，**尚未在真实引擎上端到端验证**。
   首次在实机使用请先跑 `matlab_session_status`（`deep: true`），确认版本与工具链后再跑正式脚本。
 - **Octave 差异**：Octave 没有 `license()`，所以深度探针的 Signal Toolbox 字段为「未知」；
   它也没有 MATLAB 的 `exportgraphics`，图窗走 `print`；部分 MATLAB 专有函数/工具箱不可用。

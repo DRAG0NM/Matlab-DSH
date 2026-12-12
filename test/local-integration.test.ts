@@ -289,6 +289,78 @@ test('runLocal：下一次运行开始时清理上一次的工作目录', async 
   assert.equal(existsSync(second.workDir), true);
 });
 
+test('runLocal：record 调用按 FIFO 排队，取消等待者不会击穿互斥锁', async (t) => {
+  const dir = await tempDir(t);
+  let active = 0;
+  let maximumActive = 0;
+  const entered: string[] = [];
+  const spawnImpl = ((file: string, args: readonly string[], options: SpawnOptions) => {
+    const marker = String(args.at(-1)).includes('dsh_local_driver_') ? String(args.at(-1)).slice(-12) : 'engine';
+    active += 1;
+    maximumActive = Math.max(maximumActive, active);
+    entered.push(marker);
+    const child = spawn(file, [...args], options);
+    child.once('close', () => { active -= 1; });
+    return child;
+  }) as LocalRunDeps['spawnImpl'];
+  const first = runLocal(codeRun({ cwd: dir }), deps({ DSH_FAKE_SLEEP: '300' }, { spawnImpl }));
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const controller = new AbortController();
+  const second = runLocal(codeRun({ cwd: dir, signal: controller.signal }), deps({ DSH_FAKE_SLEEP: '20' }, { spawnImpl }));
+  const third = runLocal(codeRun({ cwd: dir }), deps({ DSH_FAKE_SLEEP: '20' }, { spawnImpl }));
+  const fourth = runLocal(codeRun({ cwd: dir }), deps({ DSH_FAKE_SLEEP: '20' }, { spawnImpl }));
+  setTimeout(() => controller.abort(), 30);
+  await assert.rejects(second, (error: unknown) => error instanceof Error && error.name === 'AbortError');
+  await Promise.all([first, third, fourth]);
+  assert.equal(maximumActive, 1);
+  assert.equal(entered.length, 3);
+});
+
+test('runLocal：pre-aborted 等待者不会释放前序锁并击穿后继调用', async (t) => {
+  const dir = await tempDir(t);
+  let active = 0;
+  let maximumActive = 0;
+  const spawnImpl = ((file: string, args: readonly string[], options: SpawnOptions) => {
+    active += 1;
+    maximumActive = Math.max(maximumActive, active);
+    const child = spawn(file, [...args], options);
+    child.once('close', () => { active -= 1; });
+    return child;
+  }) as LocalRunDeps['spawnImpl'];
+  const first = runLocal(
+    codeRun({ cwd: dir }),
+    deps({ DSH_FAKE_SLEEP: '250' }, { spawnImpl }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const second = runLocal(
+    codeRun({ cwd: dir, signal: AbortSignal.abort() }),
+    deps({ DSH_FAKE_SLEEP: '20' }, { spawnImpl }),
+  );
+  const third = runLocal(
+    codeRun({ cwd: dir }),
+    deps({ DSH_FAKE_SLEEP: '20' }, { spawnImpl }),
+  );
+  await assert.rejects(second, (error: unknown) => error instanceof Error && error.name === 'AbortError');
+  await Promise.all([first, third]);
+  assert.equal(maximumActive, 1);
+});
+
+test('runLocal file 模式：脚本路径含单引号时 driver 两层字面量均正确转义', async (t) => {
+  const dir = await tempDir(t);
+  const source = join(dir, "it's.m");
+  await writeFile(source, "disp('quoted')", 'utf8');
+  for (const persistWorkspace of [false, true]) {
+    const result = await runLocal(
+      { mode: 'file', main: source, timeoutMs: 5000, engine: ENGINE, persistWorkspace, workspaceDir: join(dir, `workspace-${persistWorkspace}`) },
+      deps({ DSH_FAKE_SNAPSHOT_CONTENT: persistWorkspace ? 'snapshot' : undefined }),
+    );
+    const driver = (await readdir(result.workDir)).find((name) => /^dsh_local_driver_.*\.m$/.test(name));
+    assert.ok(driver);
+    const text = await readFile(join(result.workDir, driver), 'utf8');
+    assert.ok(text.includes("it''''s.m"), 'driver path must double the apostrophe through both MATLAB string layers');
+  }
+});
+
 test('runLocal persistWorkspace：跨调用装载并原子替换 MAT 快照', async (t) => {
   const dir = await tempDir(t);
   const workspaceDir = join(dir, 'workspace');
@@ -395,6 +467,31 @@ test('runLocal persistWorkspace：同一快照路径的并发调用串行执行'
   await Promise.all([run('first'), run('second')]);
   assert.equal(maximumActive, 1);
   assert.equal(await readFile(join(workspaceDir, 'workspace.mat'), 'utf8'), 'second');
+});
+
+test('runLocal persistWorkspace：transient 调用也与记录调用共享快照锁', async (t) => {
+  const dir = await tempDir(t);
+  const workspaceDir = join(dir, 'workspace');
+  let active = 0;
+  let maximumActive = 0;
+  const spawnImpl = ((file: string, args: readonly string[], options: SpawnOptions) => {
+    active += 1;
+    maximumActive = Math.max(maximumActive, active);
+    const child = spawn(file, [...args], options);
+    child.once('close', () => { active -= 1; });
+    return child;
+  }) as LocalRunDeps['spawnImpl'];
+  const transient = runLocal(
+    codeRun({ persistWorkspace: true, workspaceDir, transient: true }),
+    deps({ DSH_FAKE_SLEEP: '120', DSH_FAKE_SNAPSHOT_CONTENT: 'transient' }, { spawnImpl }),
+  );
+  const recorded = runLocal(
+    codeRun({ persistWorkspace: true, workspaceDir }),
+    deps({ DSH_FAKE_SLEEP: '20', DSH_FAKE_SNAPSHOT_CONTENT: 'recorded' }, { spawnImpl }),
+  );
+  await Promise.all([transient, recorded]);
+  assert.equal(maximumActive, 1);
+  assert.equal(await readFile(join(workspaceDir, 'workspace.mat'), 'utf8'), 'recorded');
 });
 
 test('runLocal spawn ENOENT：抛 local-unavailable', async () => {

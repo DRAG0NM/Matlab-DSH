@@ -11,7 +11,7 @@ import { runRemote } from '../src/matlab/run.js';
 import { captureFigures } from '../src/matlab/screenshot.js';
 import type { OnlineSession } from '../src/matlab/session.js';
 import { readChecksum, readRemoteFile } from '../src/matlab/transfer.js';
-import { toMatlabCharExpr } from '../src/utils.js';
+import { sleep, toMatlabCharExpr } from '../src/utils.js';
 
 class FakeOnlineCdp {
   readonly contexts: ExecutionContextDescription[] = [];
@@ -26,13 +26,17 @@ class FakeOnlineCdp {
   failUndefinedOnce: boolean;
   failNextFocus: boolean;
   rawPayload: string;
+  readErrorOnce: boolean;
+  readDelayMs: number;
   contextRefreshes = 0;
 
-  constructor(options: { helperInstalled?: boolean; failUndefinedOnce?: boolean; failNextFocus?: boolean; rawPayload?: string } = {}) {
+  constructor(options: { helperInstalled?: boolean; failUndefinedOnce?: boolean; failNextFocus?: boolean; rawPayload?: string; readErrorOnce?: boolean; readDelayMs?: number } = {}) {
     this.helperInstalled = options.helperInstalled ?? false;
     this.failUndefinedOnce = options.failUndefinedOnce ?? false;
     this.failNextFocus = options.failNextFocus ?? false;
     this.rawPayload = options.rawPayload ?? '';
+    this.readErrorOnce = options.readErrorOnce ?? false;
+    this.readDelayMs = options.readDelayMs ?? 0;
   }
 
   async eval(expression: string): Promise<unknown> {
@@ -54,9 +58,16 @@ class FakeOnlineCdp {
     if (this.canvasPayload && expression.includes("canvas.toDataURL('image/png')")) {
       return JSON.stringify({ found: true, data: `data:image/png;base64,${this.canvasPayload.toString('base64')}`, width: 400, height: 300 });
     }
-    if (expression.includes('.commandWindowView')) return this.output;
+    if (expression.includes('.commandWindowView')) {
+      if (this.readDelayMs) await sleep(this.readDelayMs);
+      if (this.readErrorOnce) {
+        this.readErrorOnce = false;
+        throw new Error('CDP WebSocket closed');
+      }
+      return this.output;
+    }
     if (expression.includes('textarea.keyCapture')) return this.input;
-    return null;
+    throw new Error('Unexpected JS eval in FakeOnlineCdp: ' + expression);
   }
 
   async insertText(text: string): Promise<void> {
@@ -76,6 +87,13 @@ class FakeOnlineCdp {
     const command = this.input.split('\n').at(-2) ?? '';
     this.commands.push(command);
     this.input = '>> ' + String.fromCharCode(10);
+    const pwdToken = /:PWD:',\s*'([a-z0-9]+)'/.exec(command)?.[1];
+    if (pwdToken) {
+      // Deliberately keep an old PWD line in the window to prove the new unique
+      // marker parser ignores stale terminal text.
+      this.output = `${command}\nPWD=</stale/old/path>\n<<<DSH:PWD:${pwdToken}>>>/MATLAB Drive/new<<<DSH:PWDEND:${pwdToken}>>>`;
+      return;
+    }
     const token = /:B:','([a-z0-9]+)'/i.exec(command)?.[1] ?? 'tok';
     const begin = `<<<DSH:B:${token}>>>`;
     const end = `<<<DSH:E:${token}>>>`;
@@ -126,6 +144,10 @@ class FakeOnlineCdp {
   async setFileInput(_selector: string, files: string[]): Promise<number> {
     this.uploads.push([...files]);
     return files.length;
+  }
+
+  async send(_method: string, _params?: object): Promise<unknown> {
+    return {};
   }
 
   async collectContexts(): Promise<ExecutionContextDescription[]> {
@@ -340,4 +362,45 @@ test('runRemote raw：上传诊断脚本后执行静态检查命令', async () =
   assert.equal(result.kind, 'raw-ok');
   assert.deepEqual(cdp.uploads, [['C:/temp/dsh_check_a1.m']]);
   assert.match(result.output, /DSH:CHECK:BEGIN/);
+});
+
+test('runRemote cd：唯一标记解析，忽略残留的旧 PWD 文本', async () => {
+  const cdp = new FakeOnlineCdp({ helperInstalled: true });
+  cdp.output = 'PWD=</stale/path>\nPWD=</another/stale/path>';
+  const result = await runRemote(
+    { mode: 'cd', value: '/MATLAB Drive/work', timeoutMs: 1000, cwd: null, quiet: true },
+    { port: 9222, frame: 'matlab-1b' },
+    { openSession: async () => makeSession(cdp) },
+  );
+  assert.deepEqual(result, { kind: 'pwd', pwd: '/MATLAB Drive/new' });
+  assert.ok(!cdp.commands[0].includes('<<<DSH:PWD:'), '键入的命令里不能出现完整开始标记');
+  assert.ok(!cdp.commands[0].includes('<<<DSH:PWDEND:'), '键入的命令里不能出现完整结束标记');
+});
+
+test('readRemoteFile：collectRead 遇到非上下文异常向上抛出', async () => {
+  const cdp = new FakeOnlineCdp({ readErrorOnce: true });
+  cdp.readPayload = Buffer.from('x');
+  await assert.rejects(
+    () => readRemoteFile({ remotePath: 'report.csv' }, {
+      openSession: async () => makeSession(cdp),
+      helperTemplate: 'matlab/dsh_readfile.m',
+    }),
+    /CDP WebSocket closed/,
+  );
+});
+
+test('readRemoteFile：collectRead 超时预算不突破总 timeoutMs', async () => {
+  const cdp = new FakeOnlineCdp();
+  cdp.readPayload = Buffer.from('corrupt checksum');
+  cdp.corruptReadChecksum = true;
+  cdp.readDelayMs = 10;
+  const started = Date.now();
+  await assert.rejects(
+    () => readRemoteFile({ remotePath: 'report.csv', timeoutMs: 200 }, {
+      openSession: async () => makeSession(cdp),
+      helperTemplate: 'matlab/dsh_readfile.m',
+    }),
+    (error: unknown) => error instanceof MatlabError && error.code === 'read-failed',
+  );
+  assert.ok(Date.now() - started < 3000, `超时预算被突破：${Date.now() - started}ms`);
 });

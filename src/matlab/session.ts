@@ -161,6 +161,11 @@ export async function refreshOnlineIdeContext(
   signal?: AbortSignal,
 ): Promise<ExecutionContextDescription> {
   throwIfAborted(signal);
+  // Runtime.enable is idempotent but keeps the old context table alive; disable first
+  // so collectContexts sees only contexts that still exist after the iframe reload.
+  await session.cdp.send('Runtime.disable', {}, { signal }).catch(() => {
+    throwIfAborted(signal);
+  });
   session.cdp.contexts.length = 0;
   const contexts = await session.cdp.collectContexts(2500, {
     signal,

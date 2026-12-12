@@ -280,7 +280,7 @@ async function collectRead(
       text = await session.cdp.eval(READ_WINDOW, getContextId(), { signal });
     } catch (error) {
       throwIfAborted(signal);
-      if (!isInvalidExecutionContextError(error)) return state;
+      if (!isInvalidExecutionContextError(error)) throw error;
       const contextId = await refreshContext();
       text = await session.cdp.eval(READ_WINDOW, contextId, { signal });
     }
@@ -390,7 +390,7 @@ export async function readRemoteFile(
       const state = await collectRead(
         session,
         token,
-        Math.max(10_000, deadline - Date.now()),
+        Math.max(1, deadline - Date.now()),
         () => contextId as number,
         refreshContext,
         signal,
@@ -410,11 +410,9 @@ export async function readRemoteFile(
         await writeFile(savedPath, data);
         return { data, attempts: attempt, savedPath };
       }
-      // 未收全：清屏后换新 token 重读（块间隔逐次放慢）。
-      await session.cdp.eval('clc', contextId, { signal }).catch(() => {
-        throwIfAborted(signal);
-        return null;
-      });
+      // 未收全：换新 token 重读（块间隔逐次放慢）。每轮命令本身以 clc 开头，
+      // 无需在浏览器 JS 上下文里再 eval 一次 clc。
+      throwIfAborted(signal);
       await sleep(300, signal);
     }
     throw new MatlabError(

@@ -30,6 +30,11 @@ class FakeWebSocket {
   /** Runtime.enable 自动回包；collectContexts 需要它先返回。 */
   autoEnable = true;
   readonly autoRespond = new Set<string>(['Runtime.enable']);
+  /** setFileInput 测试：自动回应 Runtime.evaluate 并注入 fileChooserOpened 事件。 */
+  respondToEvaluate = false;
+  evaluateResult: unknown = { result: { value: 'clicked' } };
+  evaluateError: string | null = null;
+  emitChooserEvent = true;
 
   private readonly listeners = new Map<string, ListenerEntry[]>();
 
@@ -56,6 +61,11 @@ class FakeWebSocket {
     if (index >= 0) entries.splice(index, 1);
   }
 
+  /** 测试辅助：当前某类事件的监听器数量（用于断言等待器已清理）。 */
+  listenerCount(type: string): number {
+    return this.listeners.get(type)?.length ?? 0;
+  }
+
   send(data: string): void {
     if (this.readyState !== FakeWebSocket.OPEN) throw new Error('not open');
     this.sent.push(data);
@@ -69,6 +79,18 @@ class FakeWebSocket {
     if (typeof message.method === 'string' && this.autoRespond.has(message.method) && typeof message.id === 'number') {
       const id = message.id;
       setTimeout(() => this.receive({ id, result: {} }), 0);
+      return;
+    }
+    if (this.respondToEvaluate && message.method === 'Runtime.evaluate' && typeof message.id === 'number') {
+      const id = message.id;
+      if (this.evaluateError) {
+        setTimeout(() => this.receive({ id, error: { code: -32000, message: this.evaluateError } }), 0);
+        return;
+      }
+      setTimeout(() => this.receive({ id, result: this.evaluateResult }), 0);
+      if (this.emitChooserEvent) {
+        setTimeout(() => this.emit('message', { data: JSON.stringify({ method: 'Page.fileChooserOpened', params: { backendNodeId: 7 } }) }), 0);
+      }
     }
   }
 
@@ -265,5 +287,91 @@ test('Runtime.executionContextsCleared：清空失效的执行上下文缓存', 
   assert.equal(cdp.contexts.length, 1);
   ws.receive({ method: 'Runtime.executionContextsCleared', params: {} });
   assert.equal(cdp.contexts.length, 0);
+  cdp.close();
+});
+
+test('Runtime.executionContextDestroyed：移除对应上下文缓存', async (t) => {
+  installFakeWebSocket(t);
+  const cdp = await openCdp();
+  const ws = lastSocket();
+  ws.receive({ method: 'Runtime.executionContextCreated', params: { context: { id: 8, origin: 'https://matlab-1b.mathworks.com', auxData: { isDefault: true } } } });
+  ws.receive({ method: 'Runtime.executionContextCreated', params: { context: { id: 9, origin: 'https://matlab.mathworks.com', auxData: { isDefault: true } } } });
+  assert.deepEqual(cdp.contexts.map((context) => context.id), [8, 9]);
+  ws.receive({ method: 'Runtime.executionContextDestroyed', params: { executionContextId: 8 } });
+  assert.deepEqual(cdp.contexts.map((context) => context.id), [9]);
+  cdp.close();
+});
+
+function enableSetFileInput(ws: FakeWebSocket): void {
+  for (const method of ['DOM.enable', 'Page.enable', 'Page.setInterceptFileChooserDialog', 'DOM.setFileInputFiles']) {
+    ws.autoRespond.add(method);
+  }
+  ws.respondToEvaluate = true;
+}
+
+function lastInterceptEnabled(ws: FakeWebSocket): boolean | undefined {
+  const messages = ws.sent
+    .map((line) => JSON.parse(line) as { method?: string; params?: { enabled?: boolean } })
+    .filter((message) => message.method === 'Page.setInterceptFileChooserDialog');
+  return messages.at(-1)?.params?.enabled;
+}
+
+test('setFileInput：成功后写入文件并在 finally 关闭文件选择器拦截', async (t) => {
+  installFakeWebSocket(t);
+  const cdp = await openCdp();
+  const ws = lastSocket();
+  enableSetFileInput(ws);
+  const baselineListeners = ws.listenerCount('message');
+  const count = await cdp.setFileInput('#fileupload', ['a.m', 'b.csv'], 11);
+  assert.equal(count, 2);
+  assert.equal(lastInterceptEnabled(ws), false);
+  assert.equal(ws.listenerCount('message'), baselineListeners, '成功后应移除 fileChooser 等待器');
+  const setFiles = ws.sent
+    .map((line) => JSON.parse(line) as { method?: string; params?: unknown })
+    .find((message) => message.method === 'DOM.setFileInputFiles');
+  assert.deepEqual(setFiles?.params, { files: ['a.m', 'b.csv'], backendNodeId: 7 });
+  cdp.close();
+});
+
+test('setFileInput：选择器缺失时关闭拦截并抛出可识别错误', async (t) => {
+  installFakeWebSocket(t);
+  const cdp = await openCdp();
+  const ws = lastSocket();
+  enableSetFileInput(ws);
+  ws.evaluateResult = { result: { value: 'missing' } };
+  ws.emitChooserEvent = false;
+  const baselineListeners = ws.listenerCount('message');
+  await assert.rejects(() => cdp.setFileInput('#fileupload', ['a.m'], 11), /did not resolve/);
+  assert.equal(lastInterceptEnabled(ws), false);
+  assert.equal(ws.listenerCount('message'), baselineListeners, '选择器缺失时应即时移除 fileChooser 等待器');
+  cdp.close();
+});
+
+test('setFileInput：Runtime.evaluate 抛错时关闭拦截且不产生未处理拒绝', async (t) => {
+  installFakeWebSocket(t);
+  const cdp = await openCdp();
+  const ws = lastSocket();
+  enableSetFileInput(ws);
+  ws.evaluateError = 'boom';
+  ws.emitChooserEvent = false;
+  const baselineListeners = ws.listenerCount('message');
+  await assert.rejects(() => cdp.setFileInput('#fileupload', ['a.m'], 11), /boom/);
+  assert.equal(lastInterceptEnabled(ws), false);
+  assert.equal(ws.listenerCount('message'), baselineListeners, 'evaluate 抛错时应即时移除 fileChooser 等待器');
+  await sleep(20);
+  cdp.close();
+});
+
+test('setFileInput：取消时关闭拦截并拒绝为 AbortError', async (t) => {
+  installFakeWebSocket(t);
+  const cdp = await openCdp();
+  const ws = lastSocket();
+  enableSetFileInput(ws);
+  ws.emitChooserEvent = false;
+  const controller = new AbortController();
+  const pending = cdp.setFileInput('#fileupload', ['a.m'], 11, controller.signal);
+  setTimeout(() => controller.abort(), 50);
+  await assert.rejects(pending, (error: unknown) => (error as Error).name === 'AbortError');
+  assert.equal(lastInterceptEnabled(ws), false);
   cdp.close();
 });
