@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      # 索引里的 source.git.commit / publishTimestamp 由当前提交生成
+      # 索引使用 npm 源，版本/引擎与 package.json 对齐，publishTimestamp 取提交时间
       - name: Build plugin index
         run: node scripts/build-site.mjs
       - uses: actions/upload-pages-artifact@v3

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="DeepSeek Harness" src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5-0f766e?style=flat-square&labelColor=0f172a">
+  <img alt="DeepSeek Harness" src="https://img.shields.io/badge/DSH-0.2.2--rc.5%20%7C%200.3.0--rc.4%2B-0f766e?style=flat-square&labelColor=0f172a">
   <img alt="Node.js" src="https://img.shields.io/badge/Node-%3E%3D22-0f766e?style=flat-square&labelColor=0f172a">
   <img alt="Backends" src="https://img.shields.io/badge/Backends-Local%20%2B%20Online-1d4ed8?style=flat-square&labelColor=0f172a">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-0f766e?style=flat-square&labelColor=0f172a">
@@ -44,10 +44,10 @@ dsh plugin --profile web add @drag0nm/matlab-dsh
 
 ### 方式一：DSH 自定义插件索引
 
-仓库自带一份可直接托管的 DSH 插件索引（`site/index.json`）。在 fork 或上游仓库开启 GitHub Pages 之后：
+仓库通过 GitHub Pages 发布了可用的 DSH 插件索引（`site/index.json`）：
 
 1. 在 DSH 打开 **插件 → 实验性插件 → 自定义插件索引**。
-2. 打开 **发现 → 添加索引源**，填入已发布的索引地址（上游开启 Pages 后为 `https://drag0nm.github.io/Matlab-DSH/index.json`，详见 [docs/PUBLISHING.md](docs/PUBLISHING.md)）。
+2. 打开 **发现 → 添加索引源**，填入 `https://drag0nm.github.io/Matlab-DSH/index.json`（详见 [docs/PUBLISHING.md](docs/PUBLISHING.md)）。
 3. 从目录里安装 `@drag0nm/matlab-dsh`。
 
 ### 方式二：从 Git 克隆本地构建

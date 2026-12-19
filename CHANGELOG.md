@@ -3,6 +3,21 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 并使用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.0] - 2026-12-19
+
+### 变更
+- **DSH 0.3.0-rc.4 适配**：`devDependencies` 升至 `@deepseek-ai/dsh-*@0.3.0-rc.4`、`@deepseek-ai/cordis@4.2.1`、`@deepseek-ai/schemastery@3.20.1`；`engines.dsh` 与 `peerDependencies.@deepseek-ai/dsh-tools` 设为 `>=0.2.2-rc.5 <0.3.0 || >=0.3.0-rc.4 <0.4.0`（修复 semver 预发布规则排除 `0.3.0-rc.4` 的问题，同时保留对 `0.2.2-rc.5` 的兼容），`@deepseek-ai/cordis` peer 放宽至 `>=4.1.0 <5.0.0`，`@deepseek-ai/schemastery` 运行时依赖设为 `^3.19.0`
+- **插件索引切换 npm 源**：`scripts/build-site.mjs` 与 `site/index.json` 改用 `source.type: "npm"`（不再依赖 40 位 git commit），补齐 `octave` / `local` labels；CI 打包校验补入 `CHANGELOG.md` 与 `THIRD_PARTY_NOTICES.md`
+- **文档与口径同步**：更新 `README*.md`、`docs/PUBLISHING.md`、`docs/DETAIL*.md`、`docs/LOCAL-SETUP.md`、`docs/DESIGN.md`、`THIRD_PARTY_NOTICES.md`
+
+### 修复与优化
+- **超时校验与一致性**：`src/plugin.ts` 新增 `resolveTimeoutMs`，拒绝 `0` / 负数 / `NaN` / `Infinity`；`matlab_read_file` 默认超时改为继承插件配置的 `cfg.timeoutSeconds`（保留 30s 下限）；`parseArgs` 的 `--timeout` 同步校验有限正数
+- **多标签页选择**：`pickPage` 在存在 URL 命中 `match` 的非 Home 标签页时优先从命中子集挑选，避免被无关页面抢占
+- **回读防覆盖**：`readRemoteFile` 通过 `open(..., 'wx')` 与随机后缀重试避免同目录同 basename 覆盖已有产物
+- **取消后远端清理**：`readRemoteFile`、`captureHighResFigures`、`cleanupUploadAliases` 在主 `signal` 已取消时改用独立短超时 signal（8s / 10s）做 best-effort 清理，减少 MATLAB Drive 临时文件残留
+- **下载稳定性**：`downloadRemoteFile` 要求新增文件大小在连续两次轮询间稳定，并在多候选时优先匹配目标文件名
+- **本地工作目录引用计数**：`local.ts` 为 `workDir` 增加轻量引用计数与延迟清理队列，避免并发 `readLocalFile` / `captureLocalFigures` 与新运行提交竞态
+
 ## [1.0.1] - 2026-12-12
 
 ### 修复

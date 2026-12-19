@@ -338,3 +338,146 @@ test('matlab_screenshot：dpi 范围校验在连接后端前完成', async () =>
   const tool = registerTools().get('matlab_screenshot')!;
   await assert.rejects(() => tool.execute({ dpi: 700 }, {}), /dpi 必须在 72 到 600 之间/);
 });
+
+test('formatRunOutcome：timeout / raw-timeout 抛 busy-timeout，缺 helper 的 timeout 抛 upload-failed', () => {
+  for (const kind of ['timeout', 'raw-timeout'] as const) {
+    assert.throws(
+      () => formatRunOutcome({ kind, output: '普通超时输出' }, 1500),
+      (error: unknown) =>
+        error instanceof Error &&
+        (error as { code?: string }).code === 'busy-timeout' &&
+        /没有返回结果/.test(error.message),
+    );
+  }
+  assert.throws(
+    () => formatRunOutcome({ kind: 'timeout', output: "函数或变量 'dsh_run' 无法识别。" }, 1500),
+    (error: unknown) =>
+      error instanceof Error &&
+      (error as { code?: string }).code === 'upload-failed' &&
+      /dsh_run/.test(error.message),
+  );
+  assert.throws(
+    () => formatRunOutcome({ kind: 'timeout', output: '<<<DSH:HELPER:MISSING>>>' }, 1500),
+    (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'upload-failed',
+  );
+  // 只有 kind=timeout 会检查 looksLikeMissingHelper；raw-timeout 仍按普通超时处理。
+  assert.throws(
+    () => formatRunOutcome({ kind: 'raw-timeout', output: "函数或变量 'dsh_run' 无法识别。" }, 1500),
+    (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'busy-timeout',
+  );
+});
+
+function registerToolsWithServices(
+  config: Record<string, unknown>,
+  deps: PluginDeps,
+  services: Record<string, unknown>,
+): Map<string, Registered> {
+  const tools = new Map<string, Registered>();
+  const fakeCtx = {
+    tools: {
+      register(definition: Registered) {
+        tools.set(definition.name, definition);
+        return () => {};
+      },
+    },
+    get(key: string) {
+      return services[key];
+    },
+  };
+  apply(fakeCtx as never, { cdpPort: 9222, frame: 'matlab-1b', timeoutSeconds: 120, ...config } as never, deps);
+  return tools;
+}
+
+test('matlab_screenshot：支持图像的路由附加多图，saveImage 单图失败降级为 note', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-screenshot-attach-'));
+  try {
+    const pngA = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const pngB = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7, 6]);
+    const pathA = join(dir, 'fig_1.png');
+    const pathB = join(dir, 'fig_2.png');
+    await writeFile(pathA, pngA);
+    await writeFile(pathB, pngB);
+    const figures = [
+      { label: 'Figure 1', file: 'fig_1.png', path: pathA, bytes: pngA.length, width: 80, height: 60 },
+      { label: 'Figure 2', file: 'fig_2.png', path: pathB, bytes: pngB.length, width: 100, height: 120 },
+    ];
+    const saved: Array<{ data: Uint8Array; mediaType: string; name: string }> = [];
+    let failSecond = false;
+    const attachments = {
+      async saveImage(input: { data: Uint8Array; mediaType: string; name: string }) {
+        saved.push(input);
+        if (failSecond && input.name === 'fig_2.png') throw new Error('附件存储空间不足');
+        return {
+          attachmentId: `att-${input.name}`,
+          mediaType: 'image/png',
+          bytes: input.data.length,
+          width: input.name === 'fig_1.png' ? 80 : 100,
+          height: input.name === 'fig_1.png' ? 60 : 120,
+        };
+      },
+    };
+    const modelRequests: Array<[string, string]> = [];
+    const llm = {
+      async resolveModelInfo(provider: string, model: string) {
+        modelRequests.push([provider, model]);
+        return { inputModalities: ['text', 'image'] };
+      },
+    };
+    const tool = registerToolsWithServices(
+      { backend: 'online' },
+      {
+        resolveBackend: async () => ({ kind: 'online' }),
+        captureFigures: (async () => ({ figures, total: 2, note: '' })) as NonNullable<PluginDeps['captureFigures']>,
+      },
+      { llm, attachments },
+    ).get('matlab_screenshot')!;
+    const exec = {
+      agent: {
+        session: { requestHeader: () => ({ config: { provider: 'test-provider', model: 'test-model' } }) },
+        options: { provider: 'fallback-provider', model: 'fallback-model' },
+      },
+    };
+
+    const ok = (await tool.execute({}, exec)) as {
+      count: number;
+      total: number;
+      images: Array<{ attachmentId: string; mediaType: string; bytes: number; width: number; height: number }>;
+      note: string;
+    };
+    assert.equal(ok.count, 2);
+    assert.equal(ok.total, 2);
+    assert.equal(ok.note, '');
+    assert.deepEqual(modelRequests, [['test-provider', 'test-model']]);
+    assert.deepEqual(ok.images.map((image) => image.attachmentId), ['att-fig_1.png', 'att-fig_2.png']);
+    assert.deepEqual(ok.images[0], {
+      attachmentId: 'att-fig_1.png',
+      mediaType: 'image/png',
+      bytes: pngA.length,
+      width: 80,
+      height: 60,
+    });
+    assert.deepEqual(saved.map(({ name, mediaType }) => [name, mediaType]), [
+      ['fig_1.png', 'image/png'],
+      ['fig_2.png', 'image/png'],
+    ]);
+    assert.deepEqual(Buffer.from(saved[0].data), pngA);
+    assert.deepEqual(Buffer.from(saved[1].data), pngB);
+    const blocks = tool.output.render({}, ok);
+    assert.equal(blocks.length, 3, '文本块 + 2 个 ImageBlock');
+    assert.equal(blocks[1].type, 'image');
+    assert.equal(blocks[2].type, 'image');
+
+    saved.length = 0;
+    failSecond = true;
+    const partial = (await tool.execute({}, exec)) as {
+      images: Array<{ attachmentId: string }>;
+      note: string;
+    };
+    assert.deepEqual(partial.images.map((image) => image.attachmentId), ['att-fig_1.png']);
+    assert.match(partial.note, /有图片没能附加到结果/);
+    assert.match(partial.note, /fig_2\.png/);
+    assert.match(partial.note, /附件存储空间不足/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

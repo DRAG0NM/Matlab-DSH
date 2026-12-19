@@ -11,6 +11,8 @@
     ],
     "labels": [
       "matlab",
+      "octave",
+      "local",
       "matlab-online",
       "browser-automation",
       "cdp"
@@ -35,15 +37,13 @@
       },
       "versions": [
         {
-          "version": "1.0.1",
-          "publishTimestamp": 1797072684,
+          "version": "1.1.0",
+          "publishTimestamp": 1797072685,
           "source": {
-            "type": "git",
-            "url": "https://github.com/DRAG0NM/Matlab-DSH.git",
-            "commit": "b17eedf5dcf7b7a5f118a895b53b39d53db8706c"
+            "type": "npm"
           },
           "engines": {
-            "dsh": ">=0.2.2-rc.5"
+            "dsh": ">=0.2.2-rc.5 <0.3.0 || >=0.3.0-rc.4 <0.4.0"
           }
         }
       ]

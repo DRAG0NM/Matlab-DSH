@@ -351,6 +351,20 @@ function withRunNotes(text: string, notes: readonly string[]): string {
 }
 
 export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
+  const resolveTimeoutMs = (raw: number | undefined, fallbackSeconds: number, minSeconds: number): number => {
+    if (raw !== undefined && (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0)) {
+      throw new Error(formatError(new MatlabError('input-failed', 'timeoutSeconds 必须是大于 0 的有限数值。', '传入正数秒值或省略 timeoutSeconds。')));
+    }
+    const fallback = typeof fallbackSeconds === 'number' && Number.isFinite(fallbackSeconds) && fallbackSeconds > 0 ? fallbackSeconds : 180;
+    return Math.max(minSeconds, raw ?? fallback) * 1000;
+  };
+  const configuredTimeout = (() => {
+    try {
+      return resolveTimeoutMs(config.timeoutSeconds, 180, 1) / 1000;
+    } catch {
+      return 180;
+    }
+  })();
   // 兼容旧调用：只传 {cdpPort, frame, timeoutSeconds} 时新字段走默认值。
   const cfg: BackendConfig = {
     backend: config.backend ?? 'auto',
@@ -360,7 +374,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
     persistWorkspace: config.persistWorkspace ?? false,
     cdpPort: config.cdpPort ?? 9222,
     frame: config.frame ?? 'matlab-1b',
-    timeoutSeconds: config.timeoutSeconds ?? 180,
+    timeoutSeconds: configuredTimeout,
   };
   const connection = { port: cfg.cdpPort, frame: cfg.frame };
   const resolveBackendForCall = (): Promise<ResolvedBackend> => (deps.resolveBackend ?? resolveBackend)(cfg);
@@ -400,7 +414,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
       },
       output: textOutput,
       async execute(args, exec?: ToolRunContext) {
-        const timeoutMs = Math.max(5, args.timeoutSeconds ?? cfg.timeoutSeconds) * 1000
+        const timeoutMs = resolveTimeoutMs(args.timeoutSeconds, cfg.timeoutSeconds, 5)
         let outcome: RunOutcome;
         let notes: string[] = [];
         try {
@@ -505,7 +519,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
             throw uploadFailed(`要上传的文件不存在：${file}`, '检查路径后重试。')
           }
         }
-        const timeoutMs = Math.max(5, args.timeoutSeconds ?? cfg.timeoutSeconds) * 1000
+        const timeoutMs = resolveTimeoutMs(args.timeoutSeconds, cfg.timeoutSeconds, 5)
         let outcome: RunOutcome
         let notes: string[] = []
         try {
@@ -578,7 +592,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
         if (sourceCode !== undefined && sourceCode.length === 0) {
           throw new Error(formatError(new MatlabError('input-failed', 'code 不能为空。', '传入要检查的 MATLAB 源代码。')));
         }
-        const timeoutMs = Math.max(5, args.timeoutSeconds ?? cfg.timeoutSeconds) * 1000;
+        const timeoutMs = resolveTimeoutMs(args.timeoutSeconds, cfg.timeoutSeconds, 5);
         let tempPath: string | null = null;
         try {
           if (hasCode) {
@@ -677,7 +691,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
       },
       output: workspaceOutput,
       async execute(args, exec?: ToolRunContext) {
-        const timeoutMs = Math.max(5, args.timeoutSeconds ?? cfg.timeoutSeconds) * 1000;
+        const timeoutMs = resolveTimeoutMs(args.timeoutSeconds, cfg.timeoutSeconds, 5);
         try {
           const resolved = await resolveBackendForCall();
           if (resolved.kind === 'local') {
@@ -1043,7 +1057,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
         },
       },
       async execute(args, exec?: ToolRunContext) {
-        const timeoutMs = Math.max(30, args.timeoutSeconds ?? 180) * 1000;
+        const timeoutMs = resolveTimeoutMs(args.timeoutSeconds, cfg.timeoutSeconds, 30);
         let result: ReadRemoteResult;
         try {
           const resolved = await resolveBackendForCall();

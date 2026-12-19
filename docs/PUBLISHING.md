@@ -41,10 +41,10 @@
       "repository": { "url": "https://github.com/DRAG0NM/Matlab-DSH" },
       "versions": [
         {
-          "version": "0.2.0",
-          "publishTimestamp": 1790000000,
+          "version": "1.1.0",
+          "publishTimestamp": 1797645000,
           "source": { "type": "npm" },
-          "engines": { "dsh": ">=0.2.0-rc.2" }
+          "engines": { "dsh": ">=0.2.2-rc.5 <0.3.0 || >=0.3.0-rc.4 <0.4.0" }
         }
       ]
     }
@@ -105,7 +105,7 @@ DSH 源码仓库里有 `apps/plugin-market-generator`：输入一份纯文本清
 - 声明 `dsh.bundle`（组合包 manifest），带 `cordis.patch.yml`；
 - 提供本地化的 `meta.title` / `meta.description`（`locale/en.json`、`locale/zh.json`）；
 - 提供原创或已授权的图标；
-- 可选 `meta.detail` 指向 `docs/DETAIL.md`（**恰好一张特性图**，640×300 自包含 SVG，禁 `text`/`foreignObject`/脚本/动画，单图上限默认 5 MiB）；
+- 可选 `meta.detail` 指向 `docs/DETAIL.md`（**恰好一张特性图**，640×300 自包含 SVG，禁 `text`/`foreignObject`/脚本/动画，单图上限与本地校验脚本 `scripts/build-site.mjs` 对齐为 1 MiB）；
 - `files` 数组要包含 `docs`、patch、图标等运行时与展示文件；
 - `engines.dsh` 与实际 peer 依赖一致。
 
@@ -117,23 +117,22 @@ DSH 源码仓库里有 `apps/plugin-market-generator`：输入一份纯文本清
 
 ## 发布检查清单（我们的目标态）
 
-- [ ] npm 公开发布，`package.json` 非 private，声明 `dsh.bundle`
-- [x] `engines.dsh` 覆盖当前稳定版，且默认版本为正式版而非预发布（当前 `>=0.2.2-rc.5`，仍随 DSH 版本调整）
+- [x] npm 公开发布，`package.json` 非 private，声明 `dsh.bundle`
+- [x] `engines.dsh` 覆盖 `0.2.2-rc.5` 与 `0.3.0-rc.4`（`>=0.2.2-rc.5 <0.3.0 || >=0.3.0-rc.4 <0.4.0`），避免 semver 预发布规则漏掉 `0.3.0-rc.4`
 - [x] `locale/en.json` + `locale/zh.json` 完整（title/description/detail）
-- [x] 图标 SVG 原创、16 KiB 以内
+- [x] 图标 SVG 原创、32 KiB 以内（当前 `icon.svg` 1171 B）
 - [x] `docs/DETAIL.md` + `docs/preview.svg`（双语详情页）
-- [x] `site/index.json` 由 CI 自动生成（版本号、发布时间、commit 与 npm 对齐）
+- [x] `site/index.json` 由 CI 自动生成（使用 `source.type: "npm"`，版本与 `engines.dsh` 与 `package.json` 对齐，`publishTimestamp` 取提交时间）
 - [x] `site/icons/` 与索引同目录，GitHub Pages 托管（工作流 `.github/workflows/pages.yml`）
 - [x] README 首屏写清：这是什么、怎么装、有什么风险
 - [ ] 声明 `github_stars` / `npm_weekly_downloads` 排序键并自动采集（需要仓库公开统计数据）
 
-## 当前进度（2026-12-03）
+## 当前进度（2026-12-19）
 
 已完成：BUNDLE 骨架、locale、图标、双语详情页（`docs/DETAIL*.md` + 640×300 `docs/preview.svg`）、
-索引生成器 `scripts/build-site.mjs`（`--check` 进 CI）、GitHub Pages 部署工作流。
+npm 公开发布（`@drag0nm/matlab-dsh`）、GitHub Pages 索引上线（`https://drag0nm.github.io/Matlab-DSH/index.json`），
+以及 `scripts/build-site.mjs` 切换为 `source.type: "npm"`（发布新版本后由 Pages 自动更新索引）。
 
-仍需维护者手动完成：
-1. `site/index.json` 中的 `source` 目前是 **git**（指向 main 的 40 位 commit）。要改成 npm 源，
-   需要先 `npm publish`，再把 `build-site.mjs` 的 source 类型切到 npm；
-2. GitHub 仓库设置里把 Pages 的 Source 设为 GitHub Actions；
-3. 若要用 `github_stars` / `npm_weekly_downloads` 排序键，需要在仓库公开后加采集步骤。
+后续可选维护：
+1. 若要启用 `github_stars` / `npm_weekly_downloads` 排序键，可在索引构建脚本中补充采集步骤。
+2. `publishTimestamp` 目前取 git 提交时间，如需精确对齐 npm 发布时间可改为查询 registry 元数据。

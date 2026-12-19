@@ -51,7 +51,9 @@ export function pickPage(targets: TargetInfo[], match = 'matlab.mathworks.com'):
     if ((t.url || '').includes(match)) s += 1;
     return s;
   };
-  return [...pages].sort((a, b) => score(b) - score(a))[0];
+  const matching = pages.filter((t) => (t.url || '').includes(match));
+  const candidates = matching.length && !matching.every((t) => /MATLAB\s*Home/i.test(t.title || '')) ? matching : pages;
+  return [...candidates].sort((a, b) => score(b) - score(a))[0];
 }
 
 /**

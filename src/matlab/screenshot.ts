@@ -237,11 +237,12 @@ async function captureHighResFigures(options: CaptureOptions, deps: CaptureFigur
     if (error instanceof MatlabError && error.code === 'no-figures') throw error;
     throw new MatlabError('screenshot-failed', `高分辨率截图失败：${error instanceof Error ? error.message : String(error)}`, HIGH_RES_HINT);
   } finally {
-    if (mayHaveExports && !signal?.aborted) {
+    if (mayHaveExports) {
+      const cleanupSignal = signal?.aborted ? AbortSignal.timeout(10_000) : signal;
       const stagePaths = Array.from({ length: limit }, (_, index) => `/MATLAB Drive/dsh_highres_stage_${token}_${index + 1}.png`);
       const value = [...remotePaths, ...stagePaths]
         .map((path) => `try, if isfile('${path}'), delete('${path}'); end; catch, end`).join('; ');
-      await run({ mode: 'raw', value, timeoutMs: 10_000, cwd: null, quiet: true, signal }, options.connection).catch(() => {});
+      await run({ mode: 'raw', value, timeoutMs: 10_000, cwd: null, quiet: true, signal: cleanupSignal }, options.connection).catch(() => {});
     }
   }
 }

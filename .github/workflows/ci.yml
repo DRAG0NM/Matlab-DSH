@@ -60,6 +60,8 @@ jobs:
             "docs/images/banner.svg",
             "README.md",
             "README.zh-CN.md",
+            "CHANGELOG.md",
+            "THIRD_PARTY_NOTICES.md",
             "SECURITY.md",
             "LICENSE",
           ];

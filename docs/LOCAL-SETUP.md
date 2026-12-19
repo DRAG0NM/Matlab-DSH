@@ -3,7 +3,7 @@
 本文说明如何让本插件在**本机**运行 MATLAB / GNU Octave，以及如何把 MathWorks 官方的
 [matlab-mcp-server](https://github.com/matlab/matlab-mcp-server) 接进 DSH。定位先说清楚：
 
-- 对**本地用户**，本项目只做「**配置层 / 衔接层**」：引擎发现、子进程执行、日志与图窗回收，
+- 对**本地用户**，本项目只做「**配置层 / 衔接层**」：引擎发现、子进程执行、日志与图窗回收（支撑 `matlab_run`、`matlab_upload_and_run`、`matlab_check_code`、`matlab_workspace`、`matlab_screenshot`、`matlab_read_file`、`matlab_session_status` 全部 7 个工具），
   以及在 `matlab_session_status` 里提示官方 server 是否已安装。**不 vendor** 官方的二进制、
   skills 或工具包——它们由用户自行安装，原因见下文第 4 节。
 - 对**只有 MATLAB Online 的用户**，官方没有方案，本项目提供浏览器后端（`backend: 'online'`）。
@@ -196,7 +196,8 @@ MathWorks 产品范围内，两者直接冲突。正确做法是让用户自行�
 | 依赖 | 本机 MATLAB（R2019a+）或 GNU Octave；无浏览器 | 本机 Edge（开 CDP）+ 已登录的 MATLAB Online 会话 |
 | `cwd` 语义 | 本机文件系统路径 | MATLAB Drive 路径（支持中文/Unicode 路径） |
 | 纯 ASCII 限制 | **无**，路径/文件名可用中文 | 已支持透明中转：脚本名、数据文件、`cwd` 与回读路径均可用中文/Unicode（底层自动通过临时 ASCII 别名或字符码表达式中转，命令行仍不直接输入非 ASCII 字符） |
-| 图窗 | driver 自动导出 PNG（`exportgraphics`，失败回退 `print`；Octave 用 `print`） | 直接取图窗 canvas 的 `toDataURL('image/png')`，设备像素、所见即所得 |
+| 图窗 | driver 自动导出 PNG（`exportgraphics`，失败回退 `print`；Octave 用 `print`） | 默认取图窗 canvas 的 `toDataURL('image/png')`（设备像素）；`highRes: true` 可走 MATLAB `exportgraphics` 导出 72–600 dpi 报告图 |
+| 静态检查 / 工作区 | `matlab_check_code`（MATLAB `checkcode` / Octave parser）、`matlab_workspace`（`persistWorkspace: true` 时读 `.mat` 快照） | `matlab_check_code`（`checkcode`）、`matlab_workspace`（base `whos` 元数据） |
 | 产物路径 | 系统临时目录 `dsh-local-*`（保留到下一次运行开始前） | MATLAB Drive（`matlab_read_file` 经命令行分块回读） |
 | 超时与进程 | 超时/取消时强杀**整棵进程树**（Windows `taskkill /T /F`，POSIX 进程组 `SIGKILL`） | 用结束哨兵判断完成；`busy-timeout` 只报忙碌，无法杀远端会话进程 |
 | 浏览器 | 不需要 | 必需，且窗口保持可见更可靠 |

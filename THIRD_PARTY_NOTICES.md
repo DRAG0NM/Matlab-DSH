@@ -13,9 +13,9 @@ Only one package is a real runtime dependency; DSH provides the rest as host ser
 
 | Package | Version | License | Role |
 |---|---|---|---|
-| `@deepseek-ai/schemastery` | `3.19.0` | MIT | Declarative plugin configuration schema and defaults |
-| `@deepseek-ai/cordis` (peer) | `4.1.0` | MIT | Plugin host / context provided by DSH |
-| `@deepseek-ai/dsh-tools` (peer) | `0.2.2-rc.5` | MIT | Tool definition and execution APIs provided by DSH |
+| `@deepseek-ai/schemastery` | `^3.19.0` (resolves `3.20.1` with DSH 0.3) | MIT | Declarative plugin configuration schema and defaults |
+| `@deepseek-ai/cordis` (peer) | `>=4.1.0 <5.0.0` | MIT | Plugin host / context provided by DSH |
+| `@deepseek-ai/dsh-tools` (peer) | `>=0.2.2-rc.5 <0.3.0 \|\| >=0.3.0-rc.4 <0.4.0` | MIT | Tool definition and execution APIs provided by DSH |
 
 Everything else the plugin uses is a Node.js built-in (`node:fs`, `node:child_process`, `node:path`,
 `node:os`, `node:url`, global `fetch`/`WebSocket` on Node ≥ 22). No browser automation library, no
@@ -27,12 +27,12 @@ Playwright/Puppeteer, no HTTP client package.
 
 | Package | Version (package.json range) | Installed | License | Role |
 |---|---|---|---|---|
-| `@deepseek-ai/cordis` | `4.1.0` | 4.1.0 | MIT | Type/context surface for plugin tests |
-| `@deepseek-ai/dsh-attachment` | `^0.2.2-rc.5` | 0.2.2-rc.5 | MIT | Tool result image attachment types |
-| `@deepseek-ai/dsh-llm` | `0.2.2-rc.5` | 0.2.2-rc.5 | MIT | LLM content-block types |
-| `@deepseek-ai/dsh-package-manifest` | `^0.2.2-rc.5` | 0.2.2-rc.5 | MIT | Package manifest helpers used by build scripts |
-| `@deepseek-ai/dsh-tools` | `0.2.2-rc.5` | 0.2.2-rc.5 | MIT | `defineTool` for unit tests |
-| `@deepseek-ai/schemastery` | `3.19.0` | 3.19.0 | MIT | Config schema in tests |
+| `@deepseek-ai/cordis` | `4.2.1` | 4.2.1 | MIT | Type/context surface for plugin tests |
+| `@deepseek-ai/dsh-attachment` | `0.3.0-rc.4` | 0.3.0-rc.4 | MIT | Tool result image attachment types |
+| `@deepseek-ai/dsh-llm` | `0.3.0-rc.4` | 0.3.0-rc.4 | MIT | LLM content-block types |
+| `@deepseek-ai/dsh-package-manifest` | `0.3.0-rc.4` | 0.3.0-rc.4 | MIT | Package manifest helpers used by build scripts |
+| `@deepseek-ai/dsh-tools` | `0.3.0-rc.4` | 0.3.0-rc.4 | MIT | `defineTool` for unit tests |
+| `@deepseek-ai/schemastery` | `3.20.1` | 3.20.1 | MIT | Config schema in tests |
 | `typescript` | `^5.9.3` | 5.9.3 | Apache-2.0 | Build and type checking |
 | `@types/node` | `^24.19.4` | 24.19.4 | MIT | Node.js type definitions |
 

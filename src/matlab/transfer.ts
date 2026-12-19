@@ -15,7 +15,7 @@
  *   - Unicode 路径编码为纯 ASCII MATLAB 表达式。
  */
 
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -224,6 +224,27 @@ export function defaultArtifactDir(): string {
   return join(homedir(), '.dsh', 'browser-lab', 'artifacts');
 }
 
+async function writeUniqueArtifact(dir: string, base: string, data: Buffer): Promise<string> {
+  const dot = base.lastIndexOf('.');
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  const ext = dot > 0 ? base.slice(dot) : '';
+  for (;;) {
+    const candidate = join(dir, base);
+    try {
+      const handle = await open(candidate, 'wx');
+      try {
+        await handle.writeFile(data);
+      } finally {
+        await handle.close();
+      }
+      return candidate;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      base = `${stem}-${randomToken().slice(0, 8)}${ext}`;
+    }
+  }
+}
+
 /** 打开会话并准备（IDE 就绪、结构完整）。 */
 async function openReadySession(openSession: typeof openOnlineSession, connection: SessionConnection | undefined, signal?: AbortSignal) {
   throwIfAborted(signal);
@@ -406,8 +427,7 @@ export async function readRemoteFile(
       if (data) {
         const dir = options.outDir ?? defaultArtifactDir();
         await mkdir(dir, { recursive: true });
-        const savedPath = join(dir, safeLocalName(options.remotePath));
-        await writeFile(savedPath, data);
+        const savedPath = await writeUniqueArtifact(dir, safeLocalName(options.remotePath), data);
         return { data, attempts: attempt, savedPath };
       }
       // 未收全：换新 token 重读（块间隔逐次放慢）。每轮命令本身以 clc 开头，
@@ -421,8 +441,9 @@ export async function readRemoteFile(
       '页面可能被后台节流导致漏块；保持 Edge 窗口可见、或把文件拆小后重试。',
     );
   } finally {
-    if (uploadedHelper && options.cleanupTempScripts !== false && !signal?.aborted) {
-      await cleanupReadHelper(session, contextId, uploadedHelper, refreshContext, signal).catch(() => {});
+    if (uploadedHelper && options.cleanupTempScripts !== false) {
+      const cleanupSignal = signal?.aborted ? AbortSignal.timeout(8_000) : signal;
+      await cleanupReadHelper(session, contextId, uploadedHelper, refreshContext, cleanupSignal).catch(() => {});
     }
     session.cdp.close();
   }

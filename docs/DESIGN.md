@@ -154,7 +154,7 @@ octave-cli --no-gui --silent --eval "<同上>"
 - **产物保留**：成功运行保留临时工作目录供 `matlab_read_file` / `matlab_screenshot` 读取，
   下一次运行开始时删除上一次目录；失败路径立即清理。
 
-### 工作区持久化（v1.0-alpha）
+### 工作区持久化（v1.0.0）
 
 默认每次执行都是隔离的（Online 跑在 helper 的函数帧里，Local 跑在独立进程里）。`persistWorkspace: true`
 时改为跨调用保留变量，两种后端的实现不同：
@@ -167,9 +167,9 @@ octave-cli --no-gui --silent --eval "<同上>"
   运行结束后 `save` 到下一份路径再原子替换；函数句柄、图形句柄等不可序列化对象会跳过并写入 note。
   `matlab_workspace` 报告该快照的变量元数据。
 
-### 非 ASCII 路径透明中转（v1.0-alpha）
+### 非 ASCII 路径透明中转（v1.0.0）
 
-命令行只能逐字符输入 ASCII，但用户脚本/数据/产物经常是中文名。v1.0-alpha 在两个方向做了透明处理：
+命令行只能逐字符输入 ASCII，但用户脚本/数据/产物经常是中文名。v1.0.0 在两个方向做了透明处理：
 
 - **上传**：`matlab_upload_and_run` 先把非 ASCII 文件以唯一 ASCII 别名（`dsh_alias_<tok>_<idx>.<ext>`）上传，
   再在 MATLAB 侧 `copyfile`/`movefile` 恢复成原名；`finally` 里无论成功失败都清理别名与中转文件；
@@ -178,7 +178,7 @@ octave-cli --no-gui --silent --eval "<同上>"
 
 真机实测：中文脚本 + 中文数据上传运行约 2.8 s，中文结果文件回读约 3.6 s，内容字节一致。
 
-### 高清报告图导出（v1.0-alpha）
+### 高清报告图导出（v1.0.0）
 
 `matlab_screenshot({ highRes: true, dpi: 72–600 })` 不复用 canvas，而是让 MATLAB 自己导出：
 
@@ -190,7 +190,7 @@ octave-cli --no-gui --silent --eval "<同上>"
 
 真机实测 300 dpi：1965×1575、约 91 KB/张，单图约 31 s（4 图约 188 s）；canvas 模式约 75 ms。
 
-### 静态检查与工作区查询（v1.0-alpha）
+### 静态检查与工作区查询（v1.0.0）
 
 - `matlab_check_code`：把 `code` 写成临时 `.m`（或直接用 `path`）→ MATLAB `checkcode` / Octave parser →
   结果先包成数组再 `jsonencode` 写入文件回读（避免 1×1 struct 退化成对象，见 FINDINGS §15.6）；
@@ -218,6 +218,8 @@ octave-cli --no-gui --silent --eval "<同上>"
 | `v0.4` ✅ | 本地后端（`matlab -batch` / `octave-cli --eval`）+ `backend=auto/online/local` 调度 + 本地图窗导出/回读/自检。**代码与单测完成；本机无 MATLAB/Octave，真实引擎待有环境的机器验证** |
 | `v0.5` ✅ | 产物收集：`matlab_read_file`（分块回读 + 校验和）、`matlab_upload_and_run`（上传脚本与数据后运行） |
 | `v1.0.0` ✅ | 7 工具（+`matlab_check_code` / `matlab_workspace`）、`persistWorkspace`、`Input.insertText` 快路径、helper 版本门禁、480B/0.08s 回读、Unicode 透明中转、`highRes` 报告图、`cleanupTempScripts`；双语 README、第三方声明、工程控制视觉与 `site/index.json` 刷新（真实本地 MATLAB/Octave 引擎待有环境机器验证） |
+| `v1.0.1` ✅ | 加固本地并发互斥与路径引号转义、CDP 上下文销毁/重连与 `setFileInput` 清理 |
+| `v1.1.0` ✅ | 适配 DSH `0.3.0-rc.4`（兼容 `0.2.2-rc.5`）、`site/index.json` 切换 `npm` 源、超时校验与统一默认超时、标签页 URL 匹配优先、回读防覆盖、取消时短超时远端清理、下载稳定性与本地工作目录引用计数保护 |
 
 ## 未决问题
 

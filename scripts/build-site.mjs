@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // 生成/校验 DSH 插件索引（site/index.json）。
 //
-//   node scripts/build-site.mjs           # 由 package.json + locale + git 生成索引与图标副本
-//   node scripts/build-site.mjs --check   # 只校验：索引结构、版本/引擎一致、详情页与预览图合法
+//   node scripts/build-site.mjs           # 由 package.json + locale 生成 npm 源索引与图标副本
+//   node scripts/build-site.mjs --check   # 只校验：索引结构、版本/引擎/npm 源一致、详情页与预览图合法
 //
-// 依据：docs/PUBLISHING.md（格式 1、source.git 需要 40 位 commit、图标相对索引 URL）。
+// 依据：docs/PUBLISHING.md（格式 1、source.npm、图标相对索引 URL）。
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -66,16 +66,18 @@ function git(args) {
   return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim()
 }
 
-function buildIndex() {
-  let commit = ''
-  let timestamp = Math.floor(Date.now() / 1000)
+function resolvePublishTimestamp() {
   try {
-    commit = git(['rev-parse', 'HEAD'])
-    timestamp = Number(git(['log', '-1', '--format=%ct']))
+    const ts = Number(git(['log', '-1', '--format=%ct']))
+    if (Number.isFinite(ts) && ts > 0) return ts
   } catch {
-    fail('无法读取 git HEAD（site/index.json 的 source.git 需要 commit）')
+    // 无 git 元数据时退回当前时间
   }
-  if (!/^[0-9a-f]{40}$/.test(commit)) fail(`git commit 不是 40 位 SHA：${commit}`)
+  return Math.floor(Date.now() / 1000)
+}
+
+function buildIndex() {
+  const timestamp = resolvePublishTimestamp()
 
   const plugin = {
     name: pkg.name,
@@ -92,7 +94,7 @@ function buildIndex() {
       {
         version: pkg.version,
         publishTimestamp: timestamp,
-        source: { type: 'git', url: pkg.repository.url, commit },
+        source: { type: 'npm' },
         engines: { dsh: pkg.engines?.dsh },
       },
     ],
@@ -102,7 +104,7 @@ function buildIndex() {
     title: { en: 'MATLAB execution for DSH', zh: 'MATLAB 执行能力' },
     metadata: {
       categories: ['automation', 'matlab'],
-      labels: ['matlab', 'matlab-online', 'browser-automation', 'cdp'],
+      labels: ['matlab', 'octave', 'local', 'matlab-online', 'browser-automation', 'cdp'],
     },
     plugins: [plugin],
   }
@@ -122,15 +124,15 @@ if (CHECK) {
     fail(`site/index.json 版本 ${version?.version} 与 package.json ${pkg.version} 不一致，请重新生成`)
   }
   if (version?.engines?.dsh !== pkg.engines?.dsh) fail('site/index.json 的 engines.dsh 与 package.json 不一致')
-  if (!/^[0-9a-f]{40}$/.test(version?.source?.commit ?? '')) fail('site/index.json 的 source.commit 不是 40 位 SHA')
+  if (version?.source?.type !== 'npm') fail(`site/index.json 的 source.type 必须是 npm，当前为 ${version?.source?.type}`)
   if (!existsSync(join(SITE, plugin.icon))) fail(`site/index.json 引用的图标不存在：${plugin.icon}`)
   console.log(
-    `site check OK：${pkg.name}@${pkg.version}，preview ${assets.previewBytes}B，icon ${assets.iconBytes}B`,
+    `site check OK：${pkg.name}@${pkg.version}（npm），preview ${assets.previewBytes}B，icon ${assets.iconBytes}B`,
   )
 } else {
   const index = buildIndex()
   mkdirSync(join(SITE, 'icons'), { recursive: true })
   copyFileSync(join(ROOT, 'icon.svg'), join(SITE, 'icons', 'matlab-dsh.svg'))
   writeFileSync(join(SITE, 'index.json'), JSON.stringify(index, null, 2) + '\n', 'utf8')
-  console.log(`site/index.json 已生成：${pkg.name}@${pkg.version}（commit ${index.plugins[0].versions[0].source.commit.slice(0, 7)}）`)
+  console.log(`site/index.json 已生成：${pkg.name}@${pkg.version}（source: npm）`)
 }

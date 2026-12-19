@@ -12,7 +12,7 @@
 // 失败时提示改用 matlab_read_file 从 MATLAB Drive 回读。
 
 import { mkdirSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import { sleep, throwIfAborted } from '../utils.js';
 import { MatlabError } from './errors.js';
@@ -238,12 +238,27 @@ export async function downloadRemoteFile(options: DownloadOptions): Promise<Down
 
     const deadline = Date.now() + 60000;
     let got: string | null = null;
+    const previousSizes = new Map<string, number>();
+    const targetBase = basename(name);
     while (Date.now() < deadline) {
       throwIfAborted(signal);
       await sleep(700, signal);
       const fresh = readdirSync(outDir).filter((file) => !before.has(file) && isCompletedDownload(file));
-      if (fresh.length) {
-        got = fresh[0];
+      const stable: string[] = [];
+      for (const file of fresh) {
+        try {
+          const size = statSync(join(outDir, file)).size;
+          const prevSize = previousSizes.get(file);
+          previousSizes.set(file, size);
+          if (prevSize !== undefined && size === prevSize && size >= 0) stable.push(file);
+        } catch {
+          // 文件可能在本轮轮询间被浏览器移动/清理，下一轮再看。
+        }
+      }
+      if (stable.length) {
+        got =
+          stable.find((file) => file === name || file.startsWith(targetBase)) ??
+          stable[0];
         break;
       }
     }

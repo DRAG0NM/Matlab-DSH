@@ -398,6 +398,36 @@ const lastRunStateLockKey = '__dsh_last_local_run__';
 const lastRunExecutionLockKey = '__dsh_last_local_run_execution__';
 let lastRunSequence = 0;
 let lastCommittedRunSequence = 0;
+const activeWorkDirs = new Map<string, number>();
+const pendingCleanupDirs = new Set<string>();
+
+function workDirKey(dir: string): string {
+  const resolved = resolve(dir);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isWithinWorkDir(target: string, dir: string): boolean {
+  const targetKey = workDirKey(target);
+  const dirKey = workDirKey(dir);
+  const separator = process.platform === 'win32' ? '\\' : '/';
+  return targetKey === dirKey || targetKey.startsWith(`${dirKey}${separator}`);
+}
+
+function acquireWorkDir(dir: string): void {
+  const key = workDirKey(dir);
+  activeWorkDirs.set(key, (activeWorkDirs.get(key) ?? 0) + 1);
+}
+
+async function releaseWorkDir(dir: string): Promise<void> {
+  const key = workDirKey(dir);
+  const count = (activeWorkDirs.get(key) ?? 1) - 1;
+  if (count > 0) {
+    activeWorkDirs.set(key, count);
+    return;
+  }
+  activeWorkDirs.delete(key);
+  if (pendingCleanupDirs.delete(key)) await rm(dir, { recursive: true, force: true }).catch(() => {});
+}
 
 async function withWorkspaceLock<T>(
   key: string,
@@ -1065,7 +1095,12 @@ async function runLocalInternal(
         lastLocalRun = recordedRun;
         lastCommittedRunSequence = runSequence;
         if (previous && previous.workDir !== workdir) {
-          await rm(previous.workDir, { recursive: true, force: true }).catch(() => {});
+          const previousKey = workDirKey(previous.workDir);
+          if ((activeWorkDirs.get(previousKey) ?? 0) > 0) {
+            pendingCleanupDirs.add(previousKey);
+          } else {
+            await rm(previous.workDir, { recursive: true, force: true }).catch(() => {});
+          }
         }
       });
     } else if (!options.transient) {
@@ -1137,32 +1172,37 @@ export async function captureLocalFigures(options: CaptureLocalOptions = {}): Pr
       '先用 matlab_run 画图（例如 figure; plot(1:10)），本地 driver 会把图窗导出成 PNG，再调用 matlab_screenshot。',
     );
   }
-  const total = run.figures.length;
-  const maxFigures = Math.max(1, options.maxFigures ?? 4);
-  const explicitSelection = options.figure !== undefined && options.figure !== null;
-  let selected: LocalFigure[];
-  if (explicitSelection) {
-    const index = options.figure as number;
-    if (!Number.isInteger(index) || index < 1 || index > total) {
-      throw new MatlabError(
-        'no-figures',
-        `第 ${options.figure} 个图窗不存在（当前共 ${total} 个图窗）。`,
-        '传 1 到当前图窗数之间的序号，或省略 figure 截取全部。',
-      );
+  acquireWorkDir(run.workDir);
+  try {
+    const total = run.figures.length;
+    const maxFigures = Math.max(1, options.maxFigures ?? 4);
+    const explicitSelection = options.figure !== undefined && options.figure !== null;
+    let selected: LocalFigure[];
+    if (explicitSelection) {
+      const index = options.figure as number;
+      if (!Number.isInteger(index) || index < 1 || index > total) {
+        throw new MatlabError(
+          'no-figures',
+          `第 ${options.figure} 个图窗不存在（当前共 ${total} 个图窗）。`,
+          '传 1 到当前图窗数之间的序号，或省略 figure 截取全部。',
+        );
+      }
+      selected = [run.figures[index - 1]];
+    } else {
+      selected = run.figures.slice(0, maxFigures);
     }
-    selected = [run.figures[index - 1]];
-  } else {
-    selected = run.figures.slice(0, maxFigures);
+    const notes = [explicitSelection ? '' : captureLimitNote(total, selected.length)];
+    const highRes = options.highRes ?? (options.dpi !== undefined);
+    const requestedDpi = Math.max(72, Math.min(600, Math.round(options.dpi ?? 300)));
+    const exportedDpi = run.exportDpi ?? LOCAL_EXPORT_DPI;
+    if (highRes && exportedDpi < requestedDpi) {
+      notes.push(`本地批处理模式下图形在 matlab_run 结束时以 ${exportedDpi} dpi 导出；若需更高 DPI 请在脚本内调用 exportgraphics(..., 'Resolution', ${requestedDpi})。`);
+    }
+    const note = notes.filter(Boolean).join('\n');
+    return { figures: selected.map((figure) => ({ ...figure })), total, note };
+  } finally {
+    await releaseWorkDir(run.workDir);
   }
-  const notes = [explicitSelection ? '' : captureLimitNote(total, selected.length)];
-  const highRes = options.highRes ?? (options.dpi !== undefined);
-  const requestedDpi = Math.max(72, Math.min(600, Math.round(options.dpi ?? 300)));
-  const exportedDpi = run.exportDpi ?? LOCAL_EXPORT_DPI;
-  if (highRes && exportedDpi < requestedDpi) {
-    notes.push(`本地批处理模式下图形在 matlab_run 结束时以 ${exportedDpi} dpi 导出；若需更高 DPI 请在脚本内调用 exportgraphics(..., 'Resolution', ${requestedDpi})。`);
-  }
-  const note = notes.filter(Boolean).join('\n');
-  return { figures: selected.map((figure) => ({ ...figure })), total, note };
 }
 
 /** 本地回读参数。 */
@@ -1189,33 +1229,40 @@ export async function readLocalFile(remotePath: string, options: ReadLocalOption
   throwIfAborted(options.signal);
   const base = options.cwd ?? lastLocalRun?.cwd ?? lastLocalRun?.workDir ?? process.cwd();
   const target = isAbsolute(remotePath) ? remotePath : resolve(base, remotePath);
-  const maxBytes = options.maxBytes ?? DEFAULT_MAX_READ_BYTES;
-  let info;
+  const protectedRun = lastLocalRun;
+  const acquired = protectedRun ? isWithinWorkDir(target, protectedRun.workDir) : false;
+  if (acquired) acquireWorkDir(protectedRun!.workDir);
   try {
-    info = await stat(target);
-  } catch {
-    throw new MatlabError(
-      'read-failed',
-      `本地文件不存在或不可读：${target}`,
-      '检查路径；相对路径依次以显式 cwd、上次运行的 cwd、上次运行的工作目录、当前进程目录为基准，也可以直接传绝对路径。',
-    );
-  }
-  if (!info.isFile()) {
-    throw new MatlabError('read-failed', `不是一个普通文件：${target}`, '传文件的完整路径。');
-  }
-  if (info.size > maxBytes) {
-    throw new MatlabError(
-      'read-failed',
-      `文件超过 ${maxBytes} 字节上限：${target}（${info.size} 字节）。`,
-      '本地后端可以直接用本地工具读取大文件；或把文件拆小后再回读。',
-    );
-  }
-  try {
-    const data = await readFile(target);
-    return { data, attempts: 1, savedPath: target };
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new MatlabError('read-failed', `本地文件读取失败：${target}（${detail}）`, '检查文件权限后重试。');
+    const maxBytes = options.maxBytes ?? DEFAULT_MAX_READ_BYTES;
+    let info;
+    try {
+      info = await stat(target);
+    } catch {
+      throw new MatlabError(
+        'read-failed',
+        `本地文件不存在或不可读：${target}`,
+        '检查路径；相对路径依次以显式 cwd、上次运行的 cwd、上次运行的工作目录、当前进程目录为基准，也可以直接传绝对路径。',
+      );
+    }
+    if (!info.isFile()) {
+      throw new MatlabError('read-failed', `不是一个普通文件：${target}`, '传文件的完整路径。');
+    }
+    if (info.size > maxBytes) {
+      throw new MatlabError(
+        'read-failed',
+        `文件超过 ${maxBytes} 字节上限：${target}（${info.size} 字节）。`,
+        '本地后端可以直接用本地工具读取大文件；或把文件拆小后再回读。',
+      );
+    }
+    try {
+      const data = await readFile(target);
+      return { data, attempts: 1, savedPath: target };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new MatlabError('read-failed', `本地文件读取失败：${target}（${detail}）`, '检查文件权限后重试。');
+    }
+  } finally {
+    if (acquired) await releaseWorkDir(protectedRun!.workDir);
   }
 }
 

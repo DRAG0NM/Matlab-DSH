@@ -11,7 +11,7 @@ Many students and researchers only hold a MATLAB Online license and cannot insta
 </p>
 
 <p align="center">
-  <img alt="DeepSeek Harness" src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5-0f766e?style=flat-square&labelColor=0f172a">
+  <img alt="DeepSeek Harness" src="https://img.shields.io/badge/DSH-0.2.2--rc.5%20%7C%200.3.0--rc.4%2B-0f766e?style=flat-square&labelColor=0f172a">
   <img alt="Node.js" src="https://img.shields.io/badge/Node-%3E%3D22-0f766e?style=flat-square&labelColor=0f172a">
   <img alt="Backends" src="https://img.shields.io/badge/Backends-Local%20%2B%20Online-1d4ed8?style=flat-square&labelColor=0f172a">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-0f766e?style=flat-square&labelColor=0f172a">
@@ -44,10 +44,10 @@ Restart the profile (for example `dsh web`) after installing.
 
 ### Option 1: DSH Custom Plugin Index
 
-This repository ships a ready-to-host DSH plugin index (`site/index.json`). Once GitHub Pages is enabled on your fork or the upstream repository:
+This repository publishes a live DSH plugin index (`site/index.json`) via GitHub Pages:
 
 1. In DSH, open **Plugins → Experimental Plugins → Custom Plugin Index**.
-2. Open **Discover → Add Index Source** and enter the published index URL (upstream target after Pages is enabled: `https://drag0nm.github.io/Matlab-DSH/index.json`, see [docs/PUBLISHING.md](docs/PUBLISHING.md)).
+2. Open **Discover → Add Index Source** and enter `https://drag0nm.github.io/Matlab-DSH/index.json` (see [docs/PUBLISHING.md](docs/PUBLISHING.md)).
 3. Install `@drag0nm/matlab-dsh` from the catalog.
 
 ### Option 2: Install from Git checkout (local bundle)

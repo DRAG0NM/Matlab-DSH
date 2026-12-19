@@ -120,7 +120,14 @@ export function parseArgs(argv: string[]): RunOptions {
     else if (a === '--cd') out.mode = 'cd', out.value = argv[++i] ?? null;
     else if (a === '--raw') out.mode = 'raw', out.value = argv[++i] ?? null;
     else if (a === '--cwd') out.cwd = argv[++i] ?? null;
-    else if (a === '--timeout') out.timeoutMs = Number(argv[++i]) * 1000;
+    else if (a === '--timeout') {
+      const raw = argv[++i];
+      const value = Number(raw);
+      if (raw === undefined || !Number.isFinite(value) || value <= 0) {
+        throw new Error('invalid --timeout value: must be a positive finite number');
+      }
+      out.timeoutMs = value * 1000;
+    }
     else if (a === '--quiet') out.quiet = true;
     else if (a === '--help' || a === '-h') out.mode = 'help';
     else throw new Error('unknown argument: ' + a);
@@ -767,13 +774,14 @@ export async function runRemote(
     await focusCommandWindow(cdp, refreshed.id, signal);
     return refreshed.id;
   };
-  const focusWithRefresh = async (): Promise<void> => {
+  const focusWithRefresh = async (signalOverride: AbortSignal | undefined = signal): Promise<void> => {
     if (ctxId === 0) throw new Error('IDE context is not available');
     try {
-      await focusCommandWindow(cdp, ctxId, signal);
+      await focusCommandWindow(cdp, ctxId, signalOverride);
     } catch (error) {
-      throwIfAborted(signal);
+      throwIfAborted(signalOverride);
       if (!isInvalidExecutionContextError(error)) throw error;
+      if (signalOverride !== signal) return;
       await refreshContext();
     }
   };
@@ -932,13 +940,14 @@ export async function runRemote(
     const cleanupUploadAliases = async (): Promise<void> => {
       if (!uploadAliases.length || options.cleanupTempScripts === false) return;
       const cleanupToken = randomToken();
+      const cleanupSignal = signal?.aborted ? AbortSignal.timeout(8_000) : signal;
       try {
-        await focusWithRefresh();
-        await typeAndVerify(cdp, ctxId, buildRawCommand(cleanupToken, buildUploadAliasCleanupCommand(uploadAliases)), 1, signal, refreshContext);
-        await cdp.press('Enter', signal);
-        await waitForSentinels(cdp, ctxId, cleanupToken, 5000, signal, refreshContext);
+        await focusWithRefresh(cleanupSignal);
+        await typeAndVerify(cdp, ctxId, buildRawCommand(cleanupToken, buildUploadAliasCleanupCommand(uploadAliases)), 1, cleanupSignal, refreshContext);
+        await cdp.press('Enter', cleanupSignal);
+        await waitForSentinels(cdp, ctxId, cleanupToken, 5000, cleanupSignal, refreshContext);
       } catch {
-        throwIfAborted(signal);
+        if (!signal?.aborted && cleanupSignal === signal) throwIfAborted(signal);
         // Alias files are temporary conveniences. A MATLAB Drive cleanup miss does not
         // invalidate an already completed run.
       }
