@@ -403,9 +403,12 @@ test('matlab_screenshot：支持图像的路由附加多图，saveImage 单图�
     ];
     const saved: Array<{ data: Uint8Array; mediaType: string; name: string }> = [];
     let failSecond = false;
+    const controller = new AbortController();
+    let cancelAfterSave = false;
     const attachments = {
       async saveImage(input: { data: Uint8Array; mediaType: string; name: string }) {
         saved.push(input);
+        if (cancelAfterSave) controller.abort(new Error('turn cancelled'));
         if (failSecond && input.name === 'fig_2.png') throw new Error('附件存储空间不足');
         return {
           attachmentId: `att-${input.name}`,
@@ -477,6 +480,12 @@ test('matlab_screenshot：支持图像的路由附加多图，saveImage 单图�
     assert.match(partial.note, /有图片没能附加到结果/);
     assert.match(partial.note, /fig_2\.png/);
     assert.match(partial.note, /附件存储空间不足/);
+
+    saved.length = 0;
+    failSecond = false;
+    cancelAfterSave = true;
+    await assert.rejects(tool.execute({}, { ...exec, signal: controller.signal }), /turn cancelled/);
+    assert.deepEqual(saved.map((input) => input.name), ['fig_1.png']);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
