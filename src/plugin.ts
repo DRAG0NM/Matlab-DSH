@@ -259,15 +259,19 @@ async function routeAcceptsImages(ctx: Context, exec?: ToolRunContext): Promise<
 async function attachImages(
   ctx: Context,
   figures: readonly CapturedFigure[],
+  signal?: AbortSignal,
 ): Promise<{ images: AttachedImage[]; note: string }> {
   const attachments = ctx.get('attachments')
   if (!attachments) return { images: [], note: '附件服务不可用：图片只以本地文件路径返回。' }
   const images: AttachedImage[] = []
   const failures: string[] = [];
   for (const figure of figures) {
+    signal?.throwIfAborted();
     try {
-      const data = new Uint8Array(await readFile(figure.path));
+      const data = new Uint8Array(await readFile(figure.path, { signal }));
+      signal?.throwIfAborted();
       const ref = await attachments.saveImage({ data, mediaType: 'image/png', name: figure.file });
+      signal?.throwIfAborted();
       images.push({
         attachmentId: ref.attachmentId,
         mediaType: ref.mediaType,
@@ -276,6 +280,7 @@ async function attachImages(
         height: ref.height,
       });
     } catch (error) {
+      signal?.throwIfAborted();
       const detail = error instanceof Error ? error.message : String(error);
       failures.push(`${figure.file}: ${detail}`);
     }
@@ -992,8 +997,11 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
         const notes: string[] = [];
         if (captured.note) notes.push(captured.note);
         let images: AttachedImage[] = [];
-        if (await routeAcceptsImages(ctx, exec)) {
-          const attached = await attachImages(ctx, captured.figures);
+        exec?.signal?.throwIfAborted();
+        const acceptsImages = await routeAcceptsImages(ctx, exec);
+        exec?.signal?.throwIfAborted();
+        if (acceptsImages) {
+          const attached = await attachImages(ctx, captured.figures, exec?.signal);
           images = attached.images;
           if (attached.note) notes.push(attached.note);
         } else {
