@@ -4,6 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { Context } from '@deepseek-ai/cordis';
+import type { ToolCallId } from '@deepseek-ai/dsh-llm';
+import { TOOL_ABORTED, ToolsService, type ToolRegistry } from '@deepseek-ai/dsh-tools';
+
 import { apply, Config, formatRunOutcome, inject, name, sanitizeOutput } from '../src/plugin.js';
 import type { PluginDeps } from '../src/plugin.js';
 import { CHECK_FILE_MARKER, WORKSPACE_FILE_MARKER } from '../src/matlab/check.js';
@@ -403,9 +407,12 @@ test('matlab_screenshot：支持图像的路由附加多图，saveImage 单图�
     ];
     const saved: Array<{ data: Uint8Array; mediaType: string; name: string }> = [];
     let failSecond = false;
+    const controller = new AbortController();
+    let cancelAfterSave = false;
     const attachments = {
       async saveImage(input: { data: Uint8Array; mediaType: string; name: string }) {
         saved.push(input);
+        if (cancelAfterSave) controller.abort(new Error('turn cancelled'));
         if (failSecond && input.name === 'fig_2.png') throw new Error('附件存储空间不足');
         return {
           attachmentId: `att-${input.name}`,
@@ -477,7 +484,148 @@ test('matlab_screenshot：支持图像的路由附加多图，saveImage 单图�
     assert.match(partial.note, /有图片没能附加到结果/);
     assert.match(partial.note, /fig_2\.png/);
     assert.match(partial.note, /附件存储空间不足/);
+
+    saved.length = 0;
+    failSecond = false;
+    cancelAfterSave = true;
+    await assert.rejects(tool.execute({}, { ...exec, signal: controller.signal }), /turn cancelled/);
+    assert.deepEqual(saved.map((input) => input.name), ['fig_1.png']);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Cordis 4.3 + DSH 0.4.0-rc.2 ToolsService：插件激活、工具注册与取消分类', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-live-smoke-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const pngA = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  const pngB = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7, 6]);
+  const pathA = join(dir, 'fig_1.png');
+  const pathB = join(dir, 'fig_2.png');
+  await writeFile(pathA, pngA);
+  await writeFile(pathB, pngB);
+
+  const ctx = new Context();
+  ctx.provide('systemPrompt', { tools: () => () => {} });
+  ctx.provide('llm', {
+    async resolveModelInfo() {
+      return { inputModalities: ['text', 'image'] };
+    },
+  });
+  let cancelOnSave = false;
+  const savedNames: string[] = [];
+  const screenshotController = new AbortController();
+  ctx.provide('attachments', {
+    async saveImage(input: { data: Uint8Array; mediaType: string; name: string }) {
+      savedNames.push(input.name);
+      if (cancelOnSave) screenshotController.abort(new Error('turn cancelled'));
+      return {
+        attachmentId: `att-${input.name}`,
+        mediaType: 'image/png',
+        bytes: input.data.length,
+        width: 80,
+        height: 60,
+      };
+    },
+  });
+
+  await ctx.plugin(ToolsService);
+  const included: Array<Pick<ToolRegistry, 'get' | 'getAll'>> = [];
+  const rootRegistry: ToolRegistry = {
+    register: () => () => {},
+    include: (reg) => {
+      included.push(reg);
+      return () => {};
+    },
+    get: (toolName, scope) => included.map((r) => r.get(toolName, scope)).find(Boolean),
+    getAll: (scope) => included.flatMap((r) => r.getAll(scope)),
+  };
+  ctx.effect(() => ctx.tools.setRoot(rootRegistry));
+
+  const runController = new AbortController();
+  let abortDuringRun = false;
+  const deps: PluginDeps = {
+    resolveBackend: async () => ({
+      kind: 'local',
+      engine: { kind: 'matlab', executable: 'matlab', source: 'explicit' },
+    }),
+    runLocal: (async (options: LocalRunOptions) => {
+      if (abortDuringRun) {
+        runController.abort(new Error('user aborted run'));
+        options.signal?.throwIfAborted();
+      }
+      return {
+        output: 'ans = 42',
+        fullChars: 8,
+        logPath: join(dir, 'output.log'),
+        workDir: dir,
+        artifactsDir: dir,
+        figures: [],
+        notes: [],
+        engine: { kind: 'matlab', executable: 'matlab', source: 'explicit' },
+      };
+    }) as NonNullable<PluginDeps['runLocal']>,
+    captureLocalFigures: (async () => ({
+      figures: [
+        { label: 'Figure 1', file: 'fig_1.png', path: pathA, bytes: pngA.length, width: 80, height: 60 },
+        { label: 'Figure 2', file: 'fig_2.png', path: pathB, bytes: pngB.length, width: 80, height: 60 },
+      ],
+      total: 2,
+      note: '',
+    })) as NonNullable<PluginDeps['captureLocalFigures']>,
+  };
+
+  await ctx.plugin(
+    {
+      name,
+      inject,
+      Config,
+      apply: (pluginCtx: Context, pluginConfig: Record<string, unknown>) => apply(pluginCtx, pluginConfig as never, deps),
+    },
+    { backend: 'local' },
+  );
+
+  try {
+    const names = ctx.tools.getAll().map((tool) => tool.name).sort();
+    assert.deepEqual(names, [
+      'matlab_check_code',
+      'matlab_read_file',
+      'matlab_run',
+      'matlab_screenshot',
+      'matlab_session_status',
+      'matlab_upload_and_run',
+      'matlab_workspace',
+    ]);
+
+    const okBatch = await ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: 'call-1' as ToolCallId, name: 'matlab_run', arguments: JSON.stringify({ code: 'disp(42)' }) }],
+      signal: new AbortController().signal,
+    });
+    assert.equal(okBatch.results[0].result.isError, false);
+    assert.equal(okBatch.results[0].result.value, 'ans = 42');
+
+    abortDuringRun = true;
+    const abortedRunBatch = await ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: 'call-2' as ToolCallId, name: 'matlab_run', arguments: JSON.stringify({ code: 'pause(10)' }) }],
+      signal: runController.signal,
+    });
+    assert.equal(abortedRunBatch.results[0].result.isError, true);
+    assert.equal(abortedRunBatch.results[0].result.error?.info?.code, TOOL_ABORTED);
+
+    cancelOnSave = true;
+    const abortedShotBatch = await ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: 'call-3' as ToolCallId, name: 'matlab_screenshot', arguments: '{}' }],
+      signal: screenshotController.signal,
+      agent: {
+        session: { requestHeader: () => ({ config: { provider: 'p', model: 'm' } }) },
+        options: { provider: 'p', model: 'm' },
+      } as never,
+    });
+    assert.equal(abortedShotBatch.results[0].result.isError, true);
+    assert.equal(abortedShotBatch.results[0].result.error?.info?.code, TOOL_ABORTED);
+    assert.deepEqual(savedNames, ['fig_1.png']);
+  } finally {
+    await ctx.fiber.dispose();
   }
 });

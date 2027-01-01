@@ -3,6 +3,17 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 并使用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.2.0] - 2027-01-01
+
+### 变更
+- **DSH 0.4.0-rc.2 适配与多版本兼容**：`devDependencies` 升至 `@deepseek-ai/dsh-*@0.4.0-rc.2`、`@deepseek-ai/cordis@4.3.0`、`@deepseek-ai/schemastery@3.21.0`；`engines.dsh` 与 `peerDependencies.@deepseek-ai/dsh-tools` 扩展为 `>=0.2.2-rc.5 <0.3.0 || >=0.3.0-rc.4 <0.4.0 || >=0.4.0-rc.2 <0.5.0`，在保留 `0.2.2-rc.5` 与 `0.3.0-rc.4` 兼容的同时支持 `0.4.0-rc.2` 稳定预发布并排除 `0.4.1-alpha.1`；`dependencies.@deepseek-ai/schemastery` 保持 `^3.19.0`
+- **TypeScript 配置**：`tsconfig.json` 启用 `skipLibCheck: true`，规避上游 `@deepseek-ai/dsh-llm@0.4.0-rc.2` 声明文件重复导出 `MessageSourceMap` 导致的 `TS2308` 编译失败
+- **文档与索引同步**：整合社区 PR #2（`LOBOFE:compat-dsh-04-rc2`）的兼容性声明与取消修复，刷新 `site/index.json`（修复 PR #2 的 CI 一致性校验失败），并同步更新 `README*.md`、`docs/PUBLISHING.md`、`docs/DESIGN.md`、`THIRD_PARTY_NOTICES.md`
+
+### 修复
+- **取消后停止附加图窗与工具取消分类**：合并 PR #2 的 `attachImages` / `matlab_screenshot` `AbortSignal` 逐图中断与文件读取取消逻辑；同时在 `src/plugin.ts` 为全部 7 个工具补充 `rethrowToolError`，在 `signal` 已取消时原样透传 `AbortError` / `signal.reason`，使 `dsh-tools@0.4.0-rc.2` 能正确识别为 `ABORTED`
+- **集成回归测试**：新增基于真实 `@deepseek-ai/cordis@4.3.0` + `@deepseek-ai/dsh-tools@0.4.0-rc.2` `ToolsService` 的插件激活、工具注册与取消分类测试
+
 ## [1.1.0] - 2026-12-19
 
 ### 变更

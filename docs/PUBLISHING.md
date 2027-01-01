@@ -41,10 +41,10 @@
       "repository": { "url": "https://github.com/DRAG0NM/Matlab-DSH" },
       "versions": [
         {
-          "version": "1.1.0",
-          "publishTimestamp": 1797645000,
+          "version": "1.2.0",
+          "publishTimestamp": 1798789491,
           "source": { "type": "npm" },
-          "engines": { "dsh": ">=0.2.2-rc.5 <0.3.0 || >=0.3.0-rc.4 <0.4.0" }
+          "engines": { "dsh": ">=0.2.2-rc.5 <0.3.0 || >=0.3.0-rc.4 <0.4.0 || >=0.4.0-rc.2 <0.5.0" }
         }
       ]
     }
@@ -118,7 +118,7 @@ DSH 源码仓库里有 `apps/plugin-market-generator`：输入一份纯文本清
 ## 发布检查清单（我们的目标态）
 
 - [x] npm 公开发布，`package.json` 非 private，声明 `dsh.bundle`
-- [x] `engines.dsh` 覆盖 `0.2.2-rc.5` 与 `0.3.0-rc.4`（`>=0.2.2-rc.5 <0.3.0 || >=0.3.0-rc.4 <0.4.0`），避免 semver 预发布规则漏掉 `0.3.0-rc.4`
+- [x] `engines.dsh` 覆盖 `0.2.2-rc.5`、`0.3.0-rc.4` 与 `0.4.0-rc.2`（`>=0.2.2-rc.5 <0.3.0 || >=0.3.0-rc.4 <0.4.0 || >=0.4.0-rc.2 <0.5.0`），避免 semver 预发布规则漏掉 `-rc` 版本并排除 `0.4.1-alpha.1`
 - [x] `locale/en.json` + `locale/zh.json` 完整（title/description/detail）
 - [x] 图标 SVG 原创、32 KiB 以内（当前 `icon.svg` 1171 B）
 - [x] `docs/DETAIL.md` + `docs/preview.svg`（双语详情页）

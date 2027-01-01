@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="DeepSeek Harness" src="https://img.shields.io/badge/DSH-0.2.2--rc.5%20%7C%200.3.0--rc.4%2B-0f766e?style=flat-square&labelColor=0f172a">
+  <img alt="DeepSeek Harness" src="https://img.shields.io/badge/DSH-0.2.2--rc.5%20%7C%200.3.0--rc.4%20%7C%200.4.0--rc.2%2B-0f766e?style=flat-square&labelColor=0f172a">
   <img alt="Node.js" src="https://img.shields.io/badge/Node-%3E%3D22-0f766e?style=flat-square&labelColor=0f172a">
   <img alt="Backends" src="https://img.shields.io/badge/Backends-Local%20%2B%20Online-1d4ed8?style=flat-square&labelColor=0f172a">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-0f766e?style=flat-square&labelColor=0f172a">

@@ -220,6 +220,7 @@ octave-cli --no-gui --silent --eval "<同上>"
 | `v1.0.0` ✅ | 7 工具（+`matlab_check_code` / `matlab_workspace`）、`persistWorkspace`、`Input.insertText` 快路径、helper 版本门禁、480B/0.08s 回读、Unicode 透明中转、`highRes` 报告图、`cleanupTempScripts`；双语 README、第三方声明、工程控制视觉与 `site/index.json` 刷新（真实本地 MATLAB/Octave 引擎待有环境机器验证） |
 | `v1.0.1` ✅ | 加固本地并发互斥与路径引号转义、CDP 上下文销毁/重连与 `setFileInput` 清理 |
 | `v1.1.0` ✅ | 适配 DSH `0.3.0-rc.4`（兼容 `0.2.2-rc.5`）、`site/index.json` 切换 `npm` 源、超时校验与统一默认超时、标签页 URL 匹配优先、回读防覆盖、取消时短超时远端清理、下载稳定性与本地工作目录引用计数保护 |
+| `v1.2.0` ✅ | 适配 DSH `0.4.0-rc.2`（保留 `0.2.2-rc.5` 与 `0.3.0-rc.4` 兼容、排除 `0.4.1-alpha.1`）、整合 PR #2 取消时停止附加图窗修复、7 工具取消透传以兼容 `dsh-tools@0.4.0-rc.2` 的 `ABORTED` 归类、Cordis 4.3 + ToolsService 集成验证与 `site/index.json` 刷新 |
 
 ## 未决问题
 

@@ -235,6 +235,14 @@ function uploadFailed(message: string, hint: string): Error {
   return new Error(formatError(new MatlabError('upload-failed', message, hint)));
 }
 
+/** 取消信号触发时原样透传 AbortError / signal.reason，避免被包装成普通 Error 破坏 dsh-tools 的 ABORTED 分类。 */
+function rethrowToolError(error: unknown, signal?: AbortSignal): never {
+  if (signal?.aborted && (error === signal.reason || (error instanceof Error && error.name === 'AbortError'))) {
+    throw error;
+  }
+  throw new Error(formatError(error));
+}
+
 /**
  * 判断当前模型路由能否接收图片。
  *
@@ -259,15 +267,19 @@ async function routeAcceptsImages(ctx: Context, exec?: ToolRunContext): Promise<
 async function attachImages(
   ctx: Context,
   figures: readonly CapturedFigure[],
+  signal?: AbortSignal,
 ): Promise<{ images: AttachedImage[]; note: string }> {
   const attachments = ctx.get('attachments')
   if (!attachments) return { images: [], note: '附件服务不可用：图片只以本地文件路径返回。' }
   const images: AttachedImage[] = []
   const failures: string[] = [];
   for (const figure of figures) {
+    signal?.throwIfAborted();
     try {
-      const data = new Uint8Array(await readFile(figure.path));
+      const data = new Uint8Array(await readFile(figure.path, { signal }));
+      signal?.throwIfAborted();
       const ref = await attachments.saveImage({ data, mediaType: 'image/png', name: figure.file });
+      signal?.throwIfAborted();
       images.push({
         attachmentId: ref.attachmentId,
         mediaType: ref.mediaType,
@@ -276,6 +288,7 @@ async function attachImages(
         height: ref.height,
       });
     } catch (error) {
+      signal?.throwIfAborted();
       const detail = error instanceof Error ? error.message : String(error);
       failures.push(`${figure.file}: ${detail}`);
     }
@@ -447,7 +460,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
             );
           }
         } catch (error) {
-          throw new Error(formatError(error));
+          rethrowToolError(error, exec?.signal);
         }
         return withRunNotes(formatRunOutcome(outcome, timeoutMs), notes);
       },
@@ -554,7 +567,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
             );
           }
         } catch (error) {
-          throw new Error(formatError(error));
+          rethrowToolError(error, exec?.signal);
         }
         return withRunNotes(formatRunOutcome(outcome, timeoutMs), notes);
       },
@@ -671,7 +684,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
           }
           return checked;
         } catch (error) {
-          throw new Error(formatError(error));
+          rethrowToolError(error, exec?.signal);
         } finally {
           if (tempPath) await rm(tempPath, { force: true }).catch(() => {});
         }
@@ -759,7 +772,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
             }, connection).catch(() => {});
           }
         } catch (error) {
-          throw new Error(formatError(error));
+          rethrowToolError(error, exec?.signal);
         }
       },
     }),
@@ -888,7 +901,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
             notes: status.notes,
           };
         } catch (error) {
-          throw new Error(formatError(error));
+          rethrowToolError(error, exec?.signal);
         }
       },
     }),
@@ -987,13 +1000,16 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
                   signal: exec?.signal,
                 });
         } catch (error) {
-          throw new Error(formatError(error));
+          rethrowToolError(error, exec?.signal);
         }
         const notes: string[] = [];
         if (captured.note) notes.push(captured.note);
         let images: AttachedImage[] = [];
-        if (await routeAcceptsImages(ctx, exec)) {
-          const attached = await attachImages(ctx, captured.figures);
+        exec?.signal?.throwIfAborted();
+        const acceptsImages = await routeAcceptsImages(ctx, exec);
+        exec?.signal?.throwIfAborted();
+        if (acceptsImages) {
+          const attached = await attachImages(ctx, captured.figures, exec?.signal);
           images = attached.images;
           if (attached.note) notes.push(attached.note);
         } else {
@@ -1072,7 +1088,7 @@ export function apply(ctx: Context, config: ToolConfig, deps: PluginDeps = {}) {
                   signal: exec?.signal,
                 });
         } catch (error) {
-          throw new Error(formatError(error));
+          rethrowToolError(error, exec?.signal);
         }
         const notes: string[] = [];
         if (result.attempts > 1) notes.push(`完整性校验重试了 ${result.attempts - 1} 次。`);
